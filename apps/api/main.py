@@ -1,0 +1,453 @@
+import asyncio
+import io
+import json
+import logging
+import queue
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, Query
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, Field
+from openai import APIError
+
+from apps.api.capability_settings import router as capability_settings_router
+from apps.api.client_environment import is_local_request
+from apps.api.library_api import library_error, router as library_router
+from apps.api.memory_api import router as memory_router
+from apps.api.project_files import router as project_files_router
+from apps.api.runtime import AgentRuntime
+from apps.api.storage import now
+from apps.api.folder_picker import router as folder_picker_router, validate_folders
+from apps.api.model_selection import ModelChoice
+from liteharness.config import ConfigError
+from liteharness.knowledge.library import LibraryError
+from liteharness.model_calls import ModelBusyError
+from liteharness.context_limits import context_steps, output_steps, normalize_reserve
+
+
+class ThreadRename(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    project_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class ThreadLibrary(BaseModel):
+    use_library: bool = False
+
+
+class ThreadCreate(ThreadLibrary):
+    project_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class ProjectValue(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    folders: list[str] | None = Field(default=None, max_length=20)
+
+
+class ContextChoice(BaseModel):
+    provider: str
+    model: str
+    thinking: str = "auto"
+
+
+class ContextSettings(ContextChoice):
+    context_window: int | None = Field(default=None, ge=8192, le=100000000)
+    output_reserve: int | None = Field(default=None, ge=4096, le=1000000)
+
+
+class SummaryApply(BaseModel):
+    token: str
+
+
+def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) -> FastAPI:
+    root = root or Path(__file__).resolve().parents[2]
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        runtime = await asyncio.to_thread(AgentRuntime, root, model)
+        app.state.runtime = runtime
+        handler = logging.FileHandler(runtime.api_log.directory / "agent.log", encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        loggers = [logging.getLogger("apps.api"), logging.getLogger("liteharness")]
+        for logger in loggers:
+            logger.setLevel(logging.INFO)
+            logger.addHandler(handler)
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(runtime.close)
+            for logger in loggers:
+                logger.removeHandler(handler)
+            handler.close()
+
+    app = FastAPI(title="LiteHarness API", lifespan=lifespan)
+    app.include_router(capability_settings_router(root))
+    app.include_router(memory_router)
+    app.include_router(project_files_router)
+    app.include_router(folder_picker_router)
+    app.add_exception_handler(LibraryError, library_error)
+    app.include_router(library_router)
+
+    @app.get("/api/health")
+    def health(request: Request):
+        return {"status": "ok", "model": getattr(request.app.state.runtime.model, "model_name", "configured")}
+
+    @app.get("/api/threads")
+    def threads(request: Request, project_id: str | None = None, unassigned: bool = False):
+        require_project(request.app.state.runtime, project_id)
+        if unassigned and project_id:
+            raise HTTPException(422, "不能同时指定项目与旧版默认项目筛选参数。")
+        return request.app.state.runtime.store.list(project_id=project_id, filter_project=unassigned or project_id is not None)
+
+    def require_project(runtime, project_id):
+        if project_id is not None and runtime.store.project(project_id) is None:
+            raise HTTPException(404, "项目不存在。")
+
+    @app.get("/api/workspace")
+    def default_workspace(request: Request):
+        return {"folders": request.app.state.runtime.project_folders(None)}
+
+    @app.get("/api/projects")
+    def projects(request: Request):
+        runtime = request.app.state.runtime
+        return [{**project, "effective_folders": runtime.project_folders(project["id"])} for project in runtime.store.projects()]
+
+    @app.post("/api/projects", status_code=201)
+    def create_project(body: ProjectValue, request: Request):
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "项目名称不能为空。")
+        runtime = request.app.state.runtime
+        try:
+            folders = validate_folders(body.folders or [])
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        project = runtime.store.create_project(name, folders)
+        return {**project, "effective_folders": runtime.project_folders(project["id"])}
+
+    @app.patch("/api/projects/{project_id}")
+    def rename_project(project_id: str, body: ProjectValue, request: Request):
+        runtime = request.app.state.runtime
+        require_project(runtime, project_id)
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "项目名称不能为空。")
+        try:
+            folders = validate_folders(body.folders) if body.folders is not None else None
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        try:
+            project = runtime.store.rename_project(project_id, name, folders)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        return {**project, "effective_folders": runtime.project_folders(project_id)}
+
+    @app.get("/api/models")
+    def models(request: Request):
+        return request.app.state.runtime.registry.catalog()
+
+    @app.get("/api/capabilities")
+    def capabilities(request: Request):
+        runtime = request.app.state.runtime
+        return {"skills": runtime.skills.catalog(), "skill_errors": runtime.skills.errors, "mcp": runtime.mcp.catalog()}
+
+    @app.post("/api/threads", status_code=201)
+    def create_thread(request: Request, body: ThreadCreate | None = None):
+        runtime = request.app.state.runtime
+        project_id = body.project_id if body else None
+        require_project(runtime, project_id)
+        thread = runtime.store.create(project_id, use_library=body.use_library if body else False)
+        runtime.usage_ledger.ensure_session(thread["id"])
+        return thread
+
+    @app.put("/api/threads/{thread_id}/library")
+    def set_thread_library(thread_id: str, body: ThreadLibrary, request: Request):
+        runtime = request.app.state.runtime
+        with runtime.lock:
+            thread = runtime.store.set_library_usage(thread_id, body.use_library)
+        if thread is None:
+            raise HTTPException(404, "会话不存在。")
+        return thread
+
+    @app.patch("/api/threads/{thread_id}")
+    def rename_thread(thread_id: str, body: ThreadRename, request: Request):
+        runtime = request.app.state.runtime
+        with runtime.lock:
+            thread = runtime.store.get(thread_id)
+            if thread is None:
+                raise HTTPException(404, "会话不存在。")
+            if not body.model_fields_set or ("title" in body.model_fields_set and not (body.title or "").strip()):
+                raise HTTPException(422, "会话名称不能为空，且至少需要一个更新字段。")
+            if "project_id" in body.model_fields_set:
+                require_project(runtime, body.project_id)
+                if thread["project_locked"] or thread["active_run_id"] or thread_id in runtime.maintenance:
+                    raise HTTPException(409, "会话已产生交互，不能更换项目。")
+                thread = runtime.store.move(thread_id, body.project_id)
+                runtime.previews.pop(thread_id, None)
+            if body.title is not None:
+                thread = runtime.store.rename(thread_id, body.title.strip())
+            return thread
+
+    @app.delete("/api/threads/{thread_id}")
+    def delete_thread(thread_id: str, request: Request):
+        result = request.app.state.runtime.delete_thread(thread_id)
+        if result == "missing":
+            raise HTTPException(404, "会话不存在。")
+        if result == "busy":
+            raise HTTPException(409, "会话正在执行，请结束后再删除。")
+        return {"deleted": True}
+
+    @app.get("/api/search/threads")
+    def search_threads(request: Request, q: str = Query("", max_length=200), limit: int = Query(50, ge=1, le=100)):
+        runtime = request.app.state.runtime
+        query = q.strip()
+        matches = runtime.archive.search_threads(query) if query else {}
+        return {"items": [{"thread": thread, "preview": matches.get(thread["id"], "")}
+                          for thread in runtime.store.list()
+                          if not query or query.casefold() in thread["title"].casefold() or thread["id"] in matches][:limit]}
+
+    @app.get("/api/threads/{thread_id}/messages")
+    def messages(thread_id: str, request: Request, before: int | None = Query(None, ge=1), limit: int = Query(50, ge=1, le=200)):
+        runtime = request.app.state.runtime
+        thread = runtime.store.get(thread_id)
+        if thread is None:
+            raise HTTPException(404, "会话不存在。")
+        return {"thread": thread, **runtime.history_page(thread_id, before, limit)}
+
+    @app.get("/api/threads/{thread_id}/message-index")
+    def message_index(thread_id: str, request: Request):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        items = runtime.archive.user_index(thread_id)
+        runs = runtime.store.runs_for_thread(thread_id)
+        for item in items:
+            item["created_at"] = runs.get(item["id"], {}).get("started_at")
+        return {"items": items}
+
+    @app.get("/api/threads/{thread_id}/message-window")
+    def message_window(thread_id: str, request: Request, around: str | None = None,
+                       after: int | None = Query(None, ge=1), limit: int = Query(50, ge=1, le=200)):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        if (around is None) == (after is None):
+            raise HTTPException(422, "请指定定位消息或后续游标。")
+        page = runtime.archive.window(thread_id, around=around, after=after, limit=limit)
+        if page is None:
+            raise HTTPException(404, "消息不存在。")
+        page["messages"] = runtime.add_runs(thread_id, page["messages"])
+        return page
+
+    def require_thread(runtime, thread_id):
+        if runtime.store.get(thread_id) is None:
+            raise HTTPException(404, "会话不存在。")
+
+    @app.get("/api/threads/{thread_id}/usage")
+    def session_usage(thread_id: str, request: Request):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        return runtime.usage_ledger.summary(thread_id)
+
+    @app.get("/api/threads/{thread_id}/model-requests")
+    def model_requests(thread_id: str, request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        ledger = runtime.usage_ledger
+        with ledger.lock:
+            rows = ledger.connection.execute("SELECT id,call_id,run_id,purpose,provider,model,started_at,finished_at,status,input_tokens,output_tokens,cached_tokens,cache_status,capture_source FROM model_requests WHERE thread_id=? ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?", (thread_id, limit + 1, offset)).fetchall()
+        return {"items": [dict(row) for row in rows[:limit]], "next_offset": offset + limit if len(rows) > limit else None}
+
+    @app.get("/api/threads/{thread_id}/model-requests/{request_id}")
+    def model_request(thread_id: str, request_id: str, request: Request):
+        import base64
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        ledger = runtime.usage_ledger
+        with ledger.lock:
+            row = ledger.connection.execute("SELECT * FROM model_requests WHERE id=? AND thread_id=?", (request_id, thread_id)).fetchone()
+        if row is None:
+            raise HTTPException(404, "请求记录不存在。")
+        result = dict(row)
+        # Exact bytes, including compressed responses; no lossy UTF-8 conversion.
+        for field in ("request_body", "response_body", "decoded_response_body"):
+            value = result.pop(field)
+            result[field + "_base64"] = base64.b64encode(value).decode() if value is not None else None
+        return result
+
+    @app.get("/api/threads/{thread_id}/context")
+    def context(thread_id: str, request: Request, provider: str | None = None, model: str | None = None):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        default = runtime.registry.default
+        try:
+            return runtime.context_usage(thread_id, ModelChoice(provider or default.provider, model or default.model))
+        except (ConfigError, ValueError) as error:
+            raise HTTPException(422, str(error))
+
+    @app.get("/api/context")
+    def new_context(request: Request, provider: str | None = None, model: str | None = None, project_id: str | None = None):
+        runtime = request.app.state.runtime
+        require_project(runtime, project_id)
+        default = runtime.registry.default
+        try:
+            return runtime.context_usage(None, ModelChoice(provider if provider is not None else default.provider, model or default.model), project_id=project_id)
+        except (ConfigError, ValueError) as error:
+            raise HTTPException(422, str(error))
+
+    @app.put("/api/context/settings")
+    def context_settings(body: ContextSettings, request: Request):
+        runtime = request.app.state.runtime
+        try:
+            definition = runtime.registry.model_definition(ModelChoice(body.provider, body.model, body.thinking))
+            maximum = definition.get("context_window")
+            window = body.context_window if body.context_window is not None else maximum
+            if maximum and window not in context_steps(maximum):
+                raise ValueError("上下文窗口必须选择模型滑块中的档位，且不能超过模型上限。")
+            if not maximum and window is not None and window % 4096:
+                raise ValueError("上下文窗口必须使用 4k 的整数倍。")
+            output_maximum = definition.get("max_output_tokens")
+            reserve = body.output_reserve if body.output_reserve is not None else output_maximum or 4096
+            if (output_maximum and reserve not in output_steps(output_maximum)) or (not output_maximum and reserve % 4096):
+                raise ValueError("输出预留必须选择滑块中的档位，且不能超过模型上限。")
+            reserve = normalize_reserve(reserve, output_maximum, window)
+            runtime.archive.save_settings(body.provider, body.model, window, reserve)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        return {"status": "saved"}
+
+    @app.post("/api/threads/{thread_id}/summary/preview")
+    def preview_summary(thread_id: str, body: ContextChoice, request: Request):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        try:
+            return runtime.preview_summary(thread_id, ModelChoice(body.provider, body.model, body.thinking))
+        except (ValueError, ConfigError) as error:
+            raise HTTPException(409, str(error))
+        except ModelBusyError as error:
+            raise HTTPException(429, str(error))
+        except APIError:
+            raise HTTPException(502, "摘要模型调用失败，请检查服务商连接与配置后重试；原上下文未修改。") from None
+
+    @app.post("/api/threads/{thread_id}/summary/apply")
+    def apply_summary(thread_id: str, body: SummaryApply, request: Request):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        try:
+            return runtime.apply_summary(thread_id, body.token)
+        except ValueError as error:
+            raise HTTPException(409, str(error))
+
+    @app.get("/api/threads/{thread_id}/export")
+    def export_history(thread_id: str, request: Request):
+        runtime = request.app.state.runtime
+        require_thread(runtime, thread_id)
+        return {"thread": runtime.store.get(thread_id), "messages": runtime.history(thread_id)}
+
+    @app.post("/api/runs/{run_id}/cancel")
+    def cancel(run_id: str, request: Request):
+        stopped = request.app.state.runtime.cancel(run_id)
+        return {"status": "stopping" if stopped else "finished"}
+
+    @app.get("/api/attachments/{identifier}")
+    def attachment(identifier: str, request: Request):
+        try:
+            path = request.app.state.runtime.attachments.path(identifier)
+        except ValueError:
+            raise HTTPException(404, "附件不存在。")
+        if not path.is_file():
+            raise HTTPException(404, "附件不存在。")
+        return FileResponse(path)
+
+    @app.post("/api/chat")
+    async def chat(
+        request: Request,
+        thread_id: str = Form(...),
+        message: str = Form(""),
+        image: UploadFile | None = File(None),
+        images: list[UploadFile] | None = File(None),
+        model_provider: str | None = Form(None),
+        model_name: str | None = Form(None),
+        model_thinking: str | None = Form(None),
+    ):
+        received_at = now()
+        received_monotonic = time.monotonic()
+        runtime = request.app.state.runtime
+        if runtime.store.get(thread_id) is None:
+            raise HTTPException(404, "会话不存在。")
+        uploaded_images = ([image] if image is not None else []) + (images or [])
+        if len(uploaded_images) > 10:
+            raise HTTPException(422, "每条消息最多添加 10 张图片。")
+        content = []
+        if message.strip():
+            content.append({"type": "text", "text": message.strip()})
+        for uploaded_image in uploaded_images:
+            data = await uploaded_image.read(10 * 1024 * 1024 + 1)
+            await uploaded_image.close()
+            if len(data) > 10 * 1024 * 1024:
+                raise HTTPException(413, "已达图片大小上限，请选择不超过 10 MB 的图片。")
+            try:
+                with Image.open(io.BytesIO(data)) as uploaded:
+                    image_format = uploaded.format.lower()
+                    uploaded.verify()
+                if image_format not in {"png", "jpeg", "webp", "gif"}:
+                    raise ValueError()
+            except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                raise HTTPException(422, "请上传有效的 PNG、JPEG、WebP 或 GIF 图片。")
+            url = await asyncio.to_thread(runtime.attachments.save, data, image_format)
+            content.append({"type": "image_url", "image_url": {"url": url}})
+        if not content:
+            raise HTTPException(422, "请输入文字或选择图片。")
+        default = runtime.registry.default
+        choice = ModelChoice(
+            default.provider if model_provider is None else model_provider,
+            default.model if model_name is None else model_name,
+            default.thinking if model_thinking is None else model_thinking,
+        )
+        try:
+            definition = runtime.registry.model_definition(choice)
+            if definition.get("vision") is False:
+                previous = runtime.history(thread_id)
+                if any(block.get("type") == "image_url" for block in content) or any(item["images"] for item in previous):
+                    raise ConfigError("该模型不支持图片，请选择支持图片的模型，或新建文字对话。")
+            run = runtime.start(thread_id, HumanMessage(content=content), choice=choice, started_at=received_at,
+                                started_monotonic=received_monotonic, client_ip=request.client.host if request.client else None,
+                                local_client=is_local_request(request))
+        except (ConfigError, ValueError) as error:
+            raise HTTPException(422, str(error))
+        if run is None:
+            raise HTTPException(409, "该会话有任务正在执行，请先等待或停止任务。")
+
+        async def events():
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        runtime.cancel(run.id)
+                        break
+                    try:
+                        event = await asyncio.to_thread(run.events.get, True, 0.5)
+                    except queue.Empty:
+                        continue
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                    if event["type"] in {"done", "error", "cancelled"}:
+                        break
+            finally:
+                runtime.cancel(run.id)
+
+        return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+    web = root / "apps" / "web" / "dist"
+    if (web / "index.html").is_file() and (web / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
+
+        @app.get("/")
+        def index():
+            return FileResponse(web / "index.html")
+
+    return app
+
+
+app = create_app()

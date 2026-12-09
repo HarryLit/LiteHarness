@@ -1,0 +1,2 @@
+-e ./packages/agent-core
+-r ./apps/api/requirements.txt

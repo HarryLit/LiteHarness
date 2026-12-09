@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "documents": {
+      "enabled": true,
+      "command": "${PYTHON}",
+      "args": ["examples/mcp_documents_server.py"],
+      "cwd": ".",
+      "timeout_seconds": 15,
+      "env": {"DOCUMENTS_ROOT": "docs"},
+      "env_from": []
+    }
+  }
+}

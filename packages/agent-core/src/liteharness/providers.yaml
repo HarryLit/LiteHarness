@@ -1,0 +1,404 @@
+# 提供商、模型及思考参数。模型级 thinking 覆盖提供商通用映射。
+# thinking_labels 按官方术语展示；旧版预算档位仅作兼容别名。
+providers:
+  openai:
+    base_url: https://api.openai.com/v1
+    default_model_name: gpt-6.1-terra
+    api_key_env: OPENAI_API_KEY
+    thinking:
+      default: auto
+      none:
+        reasoning_effort: none
+      minimal:
+        reasoning_effort: minimal
+      low:
+        reasoning_effort: low
+      medium:
+        reasoning_effort: medium
+      high:
+        reasoning_effort: high
+      xhigh:
+        reasoning_effort: xhigh
+      max:
+        reasoning_effort: max
+      enabled:
+        reasoning_effort: medium
+      disabled:
+        reasoning_effort: none
+    name: OpenAI
+    models:
+      gpt-6.2-sol:
+        name: GPT-6.2 Sol
+        thinking_default: medium
+        thinking_default_source: https://developers.openai.com/api/reference/resources/responses/methods/create
+        context_window: 1050000
+        max_output_tokens: 128000
+        limits_source: https://developers.openai.com/api/docs/models/gpt-6.2-sol
+        thinking_source: https://developers.openai.com/api/docs/models/gpt-6.2-sol
+        thinking_title: Reasoning effort
+        vision: true
+        api: responses
+        thinking_aliases: {enabled: medium}
+        thinking: &openai_reasoning
+          default: auto
+          low:
+            reasoning_effort: low
+          medium:
+            reasoning_effort: medium
+          high:
+            reasoning_effort: high
+          xhigh:
+            reasoning_effort: xhigh
+          max:
+            reasoning_effort: max
+      gpt-6.2-astra:
+        name: GPT-6.2 Astra
+        thinking_default: medium
+        thinking_default_source: https://developers.openai.com/api/reference/resources/responses/methods/create
+        context_window: 1050000
+        max_output_tokens: 128000
+        limits_source: https://developers.openai.com/api/docs/models/gpt-6.2-astra
+        thinking_source: https://developers.openai.com/api/docs/models/gpt-6.2-astra
+        thinking_title: Reasoning effort
+        vision: true
+        api: responses
+        thinking_aliases: {enabled: medium}
+        thinking: *openai_reasoning
+      gpt-6.1-terra:
+        name: GPT-6.1 Terra
+        thinking_default: medium
+        thinking_default_source: https://developers.openai.com/api/docs/models/gpt-6.1-terra
+        context_window: 1050000
+        max_output_tokens: 128000
+        limits_source: https://developers.openai.com/api/docs/models/gpt-6.1-terra
+        thinking_source: https://developers.openai.com/api/docs/models/gpt-6.1-terra
+        thinking_title: Reasoning effort
+        thinking_labels: {none: "none（关闭推理）"}
+        vision: true
+        api: responses
+        thinking_aliases: {enabled: medium, disabled: none}
+        thinking:
+          default: auto
+          none:
+            reasoning_effort: none
+          low:
+            reasoning_effort: low
+          medium:
+            reasoning_effort: medium
+          high:
+            reasoning_effort: high
+          xhigh:
+            reasoning_effort: xhigh
+          max:
+            reasoning_effort: max
+      gpt-4.1:
+        name: GPT-4.1
+        context_window: 1047576
+        max_output_tokens: 32768
+        limits_source: https://developers.openai.com/api/docs/models/gpt-4.1
+        thinking_source: https://developers.openai.com/api/docs/models/gpt-4.1
+        vision: true
+        thinking: &no_thinking
+          default: auto
+  deepseek:
+    base_url: https://api.deepseek.com
+    default_model_name: deepseek-flash
+    api_key_env: DEEPSEEK_API_KEY
+    thinking:
+      default: disabled
+      none:
+        extra_body:
+          thinking:
+            type: disabled
+      minimal:
+        reasoning_effort: low
+        extra_body:
+          thinking:
+            type: enabled
+      low:
+        reasoning_effort: low
+        extra_body:
+          thinking:
+            type: enabled
+      medium:
+        reasoning_effort: high
+        extra_body:
+          thinking:
+            type: enabled
+      high:
+        reasoning_effort: high
+        extra_body:
+          thinking:
+            type: enabled
+      xhigh:
+        reasoning_effort: high
+        extra_body:
+          thinking:
+            type: enabled
+      max:
+        reasoning_effort: max
+        extra_body:
+          thinking:
+            type: enabled
+      enabled:
+        extra_body:
+          thinking:
+            type: enabled
+      disabled:
+        extra_body:
+          thinking:
+            type: disabled
+    name: DeepSeek
+    models:
+      deepseek-flash:
+        name: DeepSeek Flash
+        thinking_default: high
+        thinking_default_source: https://api-docs.deepseek.com/api/create-chat-completion/
+        context_window: 1048576
+        max_output_tokens: 393216
+        limits_source: https://api-docs.deepseek.com/api/list-models/
+        thinking_source: https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/
+        thinking_title: &deepseek_title 思考强度
+        thinking_labels: &deepseek_labels {none: "none（关闭思考模式）"}
+        vision: true
+        thinking: &deepseek_thinking
+          default: auto
+          low:
+            reasoning_effort: low
+            extra_body: &deepseek_enabled
+              thinking:
+                type: enabled
+          high:
+            reasoning_effort: high
+            extra_body: *deepseek_enabled
+          max:
+            reasoning_effort: max
+            extra_body: *deepseek_enabled
+          none:
+            reasoning_effort: none
+            extra_body:
+              thinking:
+                type: disabled
+        thinking_aliases:
+          minimal: low
+          medium: high
+          xhigh: high
+          ultra: max
+          enabled: high
+          disabled: none
+      deepseek-v4-pro:
+        name: DeepSeek V4 Pro
+        thinking_default: high
+        thinking_default_source: https://api-docs.deepseek.com/api/create-chat-completion/
+        context_window: 1048576
+        max_output_tokens: 393216
+        limits_source: https://api-docs.deepseek.com/api/list-models/
+        thinking_source: https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/
+        thinking_title: *deepseek_title
+        thinking_labels: *deepseek_labels
+        vision: false
+        thinking: *deepseek_thinking
+        thinking_aliases:
+          minimal: low
+          medium: high
+          xhigh: high
+          ultra: max
+          enabled: high
+          disabled: none
+  dashscope:
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    default_model_name: qwen-plus
+    api_key_env: DASHSCOPE_API_KEY
+    thinking:
+      default: auto
+      none: &budget_off
+        extra_body:
+          enable_thinking: false
+      minimal: &budget_minimal
+        extra_body:
+          enable_thinking: true
+          thinking_budget: 512
+      low: &budget_low
+        extra_body:
+          enable_thinking: true
+          thinking_budget: 1024
+      medium: &budget_medium
+        extra_body:
+          enable_thinking: true
+          thinking_budget: 4096
+      high: &budget_high
+        extra_body:
+          enable_thinking: true
+          thinking_budget: 8192
+      xhigh: &budget_xhigh
+        extra_body:
+          enable_thinking: true
+          thinking_budget: 16384
+      max: &budget_max
+        extra_body:
+          enable_thinking: true
+      enabled:
+        extra_body:
+          enable_thinking: true
+      disabled:
+        extra_body:
+          enable_thinking: false
+    name: 阿里云百炼
+    models:
+      qwen4-max:
+        name: Qwen4 Max
+        thinking_default: high
+        thinking_default_source: https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions
+        context_window: 1000000
+        max_output_tokens: 262144
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen4-max
+        limits_note: 思考模式最大输出 262144（含思考），非思考模式最大输出 131072。预留仅用于容量估算。
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen4-max
+        thinking_title: &qwen_effort_title 推理力度
+        thinking_labels: {none: "none（关闭思考）"}
+        thinking_budget: {min: 1, max: 262144}
+        vision: true
+        thinking:
+          default: auto
+          low:
+            reasoning_effort: low
+            extra_body: &qwen4_enabled
+              enable_thinking: true
+          high:
+            reasoning_effort: high
+            extra_body: *qwen4_enabled
+          xhigh:
+            reasoning_effort: xhigh
+            extra_body: *qwen4_enabled
+          none:
+            reasoning_effort: none
+            extra_body:
+              enable_thinking: false
+        thinking_aliases:
+          minimal: low
+          medium: high
+          max: xhigh
+          enabled: high
+          disabled: none
+      qwen3.8-max:
+        name: Qwen3.8 Max
+        thinking_default: xhigh
+        thinking_default_source: https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions
+        context_window: 1000000
+        max_output_tokens: 131072
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen3-8-max
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen3-8-max
+        thinking_title: *qwen_effort_title
+        thinking_labels: &qwen38_labels {low: "low（低力度推理）", medium: "medium（中力度推理）", xhigh: "xhigh（高力度推理）", none: "none（关闭思考）"}
+        thinking_budget: &qwen38_budget {min: 0, max: 262144}
+        vision: true
+        thinking: &qwen38_thinking
+          default: auto
+          low:
+            reasoning_effort: low
+            extra_body: &qwen38_enabled
+              enable_thinking: true
+          medium:
+            reasoning_effort: medium
+            extra_body: *qwen38_enabled
+          xhigh:
+            reasoning_effort: xhigh
+            extra_body: *qwen38_enabled
+          none:
+            reasoning_effort: none
+            extra_body:
+              enable_thinking: false
+        thinking_aliases:
+          minimal: low
+          high: xhigh
+          max: xhigh
+          enabled: xhigh
+          disabled: none
+      qwen3.8-flash:
+        name: Qwen3.8 Flash
+        thinking_default: xhigh
+        thinking_default_source: https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions
+        context_window: 1000000
+        max_output_tokens: 131072
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen3-8-flash
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen3-8-flash
+        thinking_title: *qwen_effort_title
+        thinking_labels: *qwen38_labels
+        thinking_budget: *qwen38_budget
+        vision: true
+        thinking: *qwen38_thinking
+        thinking_aliases:
+          minimal: low
+          high: xhigh
+          max: xhigh
+          enabled: xhigh
+          disabled: none
+      qwen-plus:
+        name: Qwen Plus
+        thinking_default: none
+        thinking_default_source: https://help.aliyun.com/zh/model-studio/deep-thinking
+        context_window: 1000000
+        max_output_tokens: 32768
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen-plus
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen-plus
+        thinking_title: &budget_title 思考模式
+        thinking_labels: &budget_labels {none: "不开启（false）", enabled: "开启（true）"}
+        thinking_budget: &budget_81920 {min: 1, max: 81920}
+        vision: false
+        thinking: &budget_thinking
+          default: auto
+          none: *budget_off
+          enabled: *budget_max
+        thinking_aliases: &legacy_budget
+          minimal: "budget:512"
+          low: "budget:1024"
+          medium: "budget:4096"
+          high: "budget:8192"
+          xhigh: "budget:16384"
+          max: enabled
+          disabled: none
+      qwen-flash:
+        name: Qwen Flash
+        thinking_default: none
+        thinking_default_source: https://help.aliyun.com/zh/model-studio/deep-thinking
+        context_window: 1000000
+        max_output_tokens: 32768
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen-flash
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen-flash
+        thinking_title: *budget_title
+        thinking_labels: *budget_labels
+        thinking_budget: {min: 1}
+        vision: false
+        thinking: *budget_thinking
+        thinking_aliases: *legacy_budget
+      qwen3-vl-plus:
+        name: Qwen3 VL Plus
+        thinking_default: none
+        thinking_default_source: https://help.aliyun.com/zh/model-studio/vision
+        context_window: 262144
+        max_output_tokens: 32768
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen3-vl-plus
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen3-vl-plus
+        thinking_title: *budget_title
+        thinking_labels: *budget_labels
+        thinking_budget: *budget_81920
+        vision: true
+        thinking: *budget_thinking
+        thinking_aliases: *legacy_budget
+      qwen-max:
+        name: Qwen Max
+        context_window: 32768
+        max_output_tokens: 8192
+        limits_source: https://help.aliyun.com/zh/model-studio/qwen-max
+        thinking_source: https://help.aliyun.com/zh/model-studio/qwen-max
+        vision: false
+        thinking: *no_thinking
+catalog_verified_at: '2026-12-02'
+thinking_defaults_verified_at: '2026-12-05'
+limits_verified_at: '2026-12-02'
+sources:
+  openai: https://developers.openai.com/api/docs/guides/reasoning
+  openai_tools: https://developers.openai.com/api/docs/guides/latest-model
+  deepseek: https://api-docs.deepseek.com/guides/thinking_mode/
+  deepseek_models: https://api-docs.deepseek.com/quick_start/pricing/
+  dashscope: https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions

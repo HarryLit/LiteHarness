@@ -1,0 +1,188 @@
+import { test, expect } from "@playwright/test";
+
+test("发送消息、展示工具并在刷新后恢复会话", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "有什么需要处理的？" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("desktop-empty.png"),
+    fullPage: true,
+  });
+  await page.getByRole("textbox", { name: "消息" }).fill("调用工具计算加法");
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(page.getByText("计算结果是")).toBeVisible();
+  const toolName = page.getByText("计算加法", { exact: true });
+  await expect(toolName).toBeVisible();
+  await expect(toolName).toBeVisible();
+  const response = page.locator(".assistant-turn");
+  await expect(response).toHaveCount(1);
+  await expect(response.locator(".reply-status")).toHaveCount(1);
+  await expect(response.locator(".reply-status")).toContainText("已完成");
+  await expect(response.locator(".reply-elapsed")).toContainText(/用时 [1-9]\d* 秒/);
+  await expect(response.locator(".reply-elapsed")).toBeVisible();
+  await expect(response.locator(".tool-card")).toHaveCount(1);
+  await response.locator(".tool-card summary").click();
+  await expect(response.getByRole("group", { name: "计算加法详情" })).toBeVisible();
+  await expect(
+    response.getByRole("button", { name: "复制参数" }),
+  ).toBeVisible();
+  await expect(
+    response.getByRole("button", { name: "复制结果" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "停止任务" })).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("desktop-chat.png"),
+    fullPage: true,
+  });
+  await page.reload();
+  await expect(page.getByText("计算结果是")).toBeVisible();
+  await expect(page.locator(".reply-elapsed")).toContainText(/用时 [1-9]\d* 秒/);
+  await expect(toolName).toBeVisible();
+  await expect(page.getByText("思考过程", { exact: false })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("长思考在卡片内滚动，到底后接着滚动聊天区", async ({ page }) => {
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("长思考");
+  await input.press("Enter");
+  await expect(page.getByText("分析完成。", { exact: true })).toBeVisible();
+  const summary = page.locator(".thinking summary");
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await summary.click();
+  const content = page.getByRole("group", { name: "思考内容" });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 }]) {
+    await page.setViewportSize(viewport);
+    await expect(content).toBeVisible();
+    const { clientHeight, scrollHeight } = await content.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(clientHeight).toBeLessThanOrEqual(Math.min(320, viewport.height * 0.45));
+    expect(scrollHeight).toBeGreaterThan(clientHeight);
+  }
+  await content.press("End");
+  await expect.poll(() => content.evaluate((element) => (
+    element.scrollHeight - element.clientHeight - element.scrollTop
+  ))).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const conversation = page.getByRole("log", { name: "对话消息" });
+  await expect(content).toHaveCSS("scrollbar-width", "thin");
+  await expect(content).toHaveCSS(
+    "scrollbar-color",
+    await conversation.evaluate((element) => getComputedStyle(element).scrollbarColor),
+  );
+  const pageScroll = page.locator(".page-scroll");
+  await pageScroll.evaluate((element) => element.scrollTo(0, 0));
+  await content.hover();
+  await content.evaluate((element) => { element.scrollTop = 0; });
+  const initialScroll = await pageScroll.evaluate((element) => element.scrollTop);
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect(await pageScroll.evaluate((element) => element.scrollTop)).toBe(initialScroll);
+  await content.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await page.mouse.wheel(0, 240);
+  await expect.poll(() => pageScroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(initialScroll);
+});
+
+test("长命令输出在上下边缘都能接着滚动聊天区", async ({ page }) => {
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("长命令输出");
+  await input.press("Enter");
+  await expect(page.getByText("命令执行完成。", { exact: true })).toBeVisible();
+  const conversation = page.getByRole("log", { name: "对话消息" });
+  const pageScroll = page.locator(".page-scroll");
+  await pageScroll.evaluate((element) => element.scrollTo(0, 0));
+  await page.locator(".tool-card summary").click();
+  const output = page.getByRole("group", { name: "执行命令详情" });
+  await expect(output).toBeVisible();
+  expect(await output.evaluate((element) => element.scrollHeight)).toBeGreaterThan(
+    await output.evaluate((element) => element.clientHeight),
+  );
+
+  const scrollbarColor = await conversation.evaluate((element) => getComputedStyle(element).scrollbarColor);
+  for (const region of [output, page.locator(".code-block pre"), page.locator(".table-scroll"), input]) {
+    await expect(region).toHaveCSS("scrollbar-width", "thin");
+    await expect(region).toHaveCSS("scrollbar-color", scrollbarColor);
+    await expect(region).toHaveCSS("overscroll-behavior-y", "auto");
+  }
+
+  const scrollTop = () => pageScroll.evaluate((element) => element.scrollTop);
+  await output.hover();
+  const initialScroll = await scrollTop();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => output.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect(await scrollTop()).toBe(initialScroll);
+
+  await output.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await page.mouse.wheel(0, 120);
+  await expect.poll(scrollTop).toBeGreaterThan(initialScroll);
+
+  await output.evaluate((element) => element.scrollTo(0, 0));
+  await output.hover();
+  const beforeScrollingUp = await scrollTop();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(scrollTop).toBeLessThan(beforeScrollingUp);
+});
+
+test("新建对话、上传图片并显示回复", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /新建对话/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "有什么需要处理的？" }),
+  ).toBeVisible();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "pixel.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP8zwACTGCSAQANHQEDgslx/wAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  });
+  await expect(page.getByAltText("待发送的图片")).toBeVisible();
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(page.getByText("已收到图片。")).toBeVisible();
+  await expect(page.getByAltText("上传的图片")).toBeVisible();
+  await page.reload();
+  await expect(page.getByAltText("上传的图片")).toBeVisible();
+});
+
+test("停止正在执行的任务后继续发送", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /新建对话/ }).click();
+  await page.getByRole("textbox", { name: "消息" }).fill("停止测试任务");
+  await page.getByRole("button", { name: "发送消息" }).click();
+  const stop = page.getByRole("button", { name: "停止任务" });
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect(page.getByText("任务已停止。", { exact: true })).toBeVisible();
+  await expect(page.getByText("用户停止", { exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "消息" }).fill("恢复任务");
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect(page.getByText("已收到，恢复任务")).toBeVisible();
+});
+
+test("手机布局和会话侧栏", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("mobile-chat.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "打开会话列表" }).click();
+  await expect(
+    page.getByRole("navigation", { name: "会话列表" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "关闭侧栏" }).click();
+  await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible();
+});

@@ -1,0 +1,109 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+from apps.api.client_environment import is_local_request
+from apps.api.main import create_app
+from test_agent import scripted_model
+
+
+class ProjectFilesTests(unittest.TestCase):
+    def test_local_remote_and_forwarded_detection(self):
+        def check(peer, host="localhost:8000", **headers):
+            values = {"host": host, **headers}
+            request = Request({"type": "http", "client": (peer, 1234), "headers": [(k.encode(), v.encode()) for k, v in values.items()]})
+            return is_local_request(request)
+        with patch("apps.api.client_environment.local_addresses", return_value={"127.0.0.1", "::1", "192.168.1.2"}):
+            self.assertTrue(check("127.0.0.1"))
+            self.assertTrue(check("::1", "[::1]:8000"))
+            self.assertTrue(check("192.168.1.2", "192.168.1.2:8000"))
+            self.assertFalse(check("192.168.1.3", "192.168.1.2:8000"))
+            self.assertFalse(check("127.0.0.1", **{"x-forwarded-for": "192.168.1.3, 127.0.0.1"}))
+            self.assertFalse(check("127.0.0.1", **{"forwarded": "for=192.168.1.3;proto=http"}))
+            self.assertFalse(check("127.0.0.1", **{"forwarded": "for=127.0.0.1;host=remote.example.com"}))
+            self.assertFalse(check("127.0.0.1", **{"x-forwarded-host": "remote.example.com"}))
+            self.assertFalse(check("127.0.0.1", origin="https://other.example.com"))
+            self.assertFalse(check("127.0.0.1", **{"sec-fetch-site": "cross-site"}))
+            self.assertFalse(check("127.0.0.1", "[invalid"))
+
+    def test_primary_folder_order_controls_native_open_and_rename_preserves_folders(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            a, b = root / "a", root / "b"
+            a.mkdir(); b.mkdir()
+            with TestClient(create_app(root, model=model), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+                self.assertTrue(client.get("/api/files/environment").json()["native_open"])
+                project = client.post("/api/projects", json={"name": "test", "folders": [str(a), str(b)]}).json()
+                endpoint = f"/api/files/projects/{project['id']}"
+                with patch("apps.api.project_files.open_native") as launch:
+                    self.assertEqual(client.post(endpoint + "/open").status_code, 200)
+                    launch.assert_called_once_with(a)
+                changed = client.patch(f"/api/projects/{project['id']}", json={"name": "test", "folders": [str(b), str(a)]}).json()
+                self.assertEqual(changed["effective_folders"], [str(b), str(a)])
+                with patch("apps.api.project_files.open_native") as launch:
+                    client.post(endpoint + "/open")
+                    launch.assert_called_once_with(b)
+                renamed = client.patch(f"/api/projects/{project['id']}", json={"name": "renamed"}).json()
+                self.assertEqual(renamed["folders"], [str(b), str(a)])
+                with patch("apps.api.project_files.open_native", side_effect=OSError("unavailable")):
+                    self.assertEqual(client.post(endpoint + "/open").status_code, 503)
+
+    def test_remote_native_actions_denied_but_directory_and_download_work(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            files = root / "source"
+            files.mkdir(); (files / "docs").mkdir(); (files / "docs" / "readme.txt").write_text("你好，项目文件。", encoding="utf-8")
+            with TestClient(create_app(root, model=model), client=("203.0.113.20", 50000)) as client:
+                self.assertEqual(client.get("/api/files/environment").json()["access"], "remote")
+                project = client.post("/api/projects", json={"name": "remote", "folders": [str(files)]}).json()
+                endpoint = f"/api/files/projects/{project['id']}"
+                with patch("apps.api.project_files.open_native") as native, patch("apps.api.folder_picker.subprocess.run") as picker:
+                    self.assertEqual(client.post(endpoint + "/open").status_code, 403)
+                    self.assertEqual(client.post("/api/folders/pick").status_code, 403)
+                    native.assert_not_called(); picker.assert_not_called()
+                listing = client.get(endpoint).json()
+                self.assertEqual(listing["entries"][0]["name"], "docs")
+                self.assertEqual(client.get(endpoint, params={"path": "docs"}).json()["entries"][0]["name"], "readme.txt")
+                preview = client.get(endpoint + "/content", params={"path": "docs/readme.txt"}).json()
+                self.assertEqual(preview["text"], "你好，项目文件。")
+                self.assertFalse(preview["binary"])
+                self.assertEqual(client.get(endpoint + "/download", params={"path": "docs/readme.txt"}).content.decode(), "你好，项目文件。")
+
+    def test_path_root_and_symlink_escape_rejected(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            a, b = root / "a", root / "b"
+            a.mkdir(); b.mkdir(); (b / "private.txt").write_text("private")
+            with TestClient(create_app(root, model=model)) as client:
+                project = client.post("/api/projects", json={"name": "bounded", "folders": [str(a), str(b)]}).json()
+                endpoint = f"/api/files/projects/{project['id']}"
+                for path in ("../b/private.txt", str(b / "private.txt")):
+                    for suffix in ("", "/content", "/download"):
+                        self.assertEqual(client.get(endpoint + suffix, params={"path": path}).status_code, 403)
+                self.assertEqual(client.get(endpoint + "/content", params={"path": "private.txt", "root_index": 1}).status_code, 200)
+                self.assertEqual(client.get(endpoint, params={"root_index": 2}).status_code, 404)
+                self.assertEqual(client.get(endpoint, params={"root_index": -1}).status_code, 422)
+                self.assertEqual(client.get("/api/files/projects/missing").status_code, 404)
+                try:
+                    (a / "outside").symlink_to(b, target_is_directory=True)
+                except OSError:
+                    return
+                self.assertTrue(client.get(endpoint).json()["entries"][0]["blocked"])
+                self.assertEqual(client.get(endpoint + "/content", params={"path": "outside/private.txt"}).status_code, 403)
+
+    def test_large_utf8_preview_and_binary_file(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            files = root / "files"
+            files.mkdir(); (files / "large.txt").write_text("中文" * 50000, encoding="utf-8"); (files / "binary.dat").write_bytes(b"abc\0xyz")
+            with TestClient(create_app(root, model=model)) as client:
+                project = client.post("/api/projects", json={"name": "previews", "folders": [str(files)]}).json()
+                endpoint = f"/api/files/projects/{project['id']}/content"
+                large = client.get(endpoint, params={"path": "large.txt"}).json()
+                self.assertTrue(large["truncated"]); self.assertFalse(large["binary"])
+                self.assertTrue(large["text"].startswith("中文"))
+                self.assertTrue(client.get(endpoint, params={"path": "binary.dat"}).json()["binary"])

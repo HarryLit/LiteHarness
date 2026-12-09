@@ -1,0 +1,95 @@
+"""通过明确的参数列表运行命令，并保留实际执行反馈。"""
+
+import math
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from langchain_core.tools import BaseTool, tool
+
+from liteharness.tools.command_output import read_output
+from liteharness.tools.filesystem import resolve_path
+
+
+def stop_process(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if process.poll() is None:
+            process.kill()
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait()
+
+
+def create_command_tool(workspace: Path, folders: list[str] | None = None) -> BaseTool:
+    from liteharness.workspaces import WorkspaceScope
+    scope = WorkspaceScope(folders) if folders else None
+
+    @tool
+    def run_command(
+        command: list[str], cwd: str = ".", timeout_seconds: float = 30
+    ) -> dict:
+        """在工作目录执行参数列表形式的命令，返回退出码、stdout、stderr、超时和截断标记。
+
+        python/python3 自动替换为当前虚拟环境的解释器。
+        默认超时 30 秒，输出保留头尾各最多 8000 字节。
+        需要 PowerShell 语法时显式传入 ['powershell', '-NoProfile', '-Command', '命令']。
+        """
+        if not command or not command[0].strip():
+            raise ValueError("command 必须包含可执行程序及可选参数。")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("timeout_seconds 必须是大于 0 的有限数。")
+        directory = scope.resolve(cwd) if scope else resolve_path(workspace, cwd)
+        arguments = list(command)
+        if arguments[0].lower() in {"python", "python3", "python.exe", "python3.exe"}:
+            arguments[0] = sys.executable
+        environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        if os.name == "nt":
+            options = {
+                "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            }
+        else:
+            options = {"start_new_session": True}
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            process = subprocess.Popen(
+                arguments, cwd=directory, env=environment,
+                stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **options,
+            )
+            timed_out = False
+            try:
+                process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                stop_process(process)
+            except BaseException:
+                stop_process(process)
+                raise
+            out, out_truncated = read_output(stdout)
+            err, err_truncated = read_output(stderr)
+        return {
+            "command": arguments,
+            "cwd": str(directory),
+            "returncode": process.returncode,
+            "stdout": out,
+            "stderr": err,
+            "timed_out": timed_out,
+            "stdout_truncated": out_truncated,
+            "stderr_truncated": err_truncated,
+        }
+
+    return run_command

@@ -1,0 +1,138 @@
+"""浏览器集成测试使用的本地 API 服务，执行真实图与 SQLite 持久化。"""
+
+import json
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+
+from apps.api.main import create_app
+import apps.api.runtime as runtime_module
+import liteharness.memory_service as memory_module
+from tests.memory_fakes import FakeMem0
+
+
+class BrowserTestModel(BaseChatModel):
+    selected_model: str = "deepseek-flash"
+    selected_provider: str = "deepseek"
+    selected_thinking: str = "auto"
+    bound_tools: frozenset[str] = frozenset()
+    @property
+    def _llm_type(self) -> str:
+        return "browser-test"
+
+    def bind_tools(self, tools, **kwargs):
+        return self.model_copy(update={"bound_tools": frozenset(item.name for item in tools)})
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        if "请压缩下列历史资料" in messages[0].text:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="用户正在验证上下文管理。已完成前两轮对话，保留原始记录，继续当前任务。"))])
+        raise AssertionError("浏览器测试必须使用流式模型调用")
+
+    def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
+        user = next(message for message in reversed(messages) if isinstance(message, HumanMessage))
+        if user.text == "请查资料库中的部署口令":
+            if isinstance(messages[-1], ToolMessage):
+                hits = json.loads(messages[-1].text)
+                source = hits[0]
+                content = f"{source['text']} [资料 1](#source-{source['id']}) [虚构出处](#source-missing)"
+                yield ChatGenerationChunk(message=AIMessageChunk(content=content))
+            elif "search_library" in self.bound_tools:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "search_library", "args": '{"query":"部署口令"}', "id": "browser-library", "index": 0,
+                }]))
+            else:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="当前对话未开启资料库。"))
+            return
+        if "propose_memory" in self.bound_tools and user.text == "我平时习惯使用 PostgreSQL 数据库。" and not isinstance(messages[-1], ToolMessage):
+            args = {"evidence": "习惯使用 PostgreSQL 数据库", "scope": "global", "category": "fact"}
+            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                "name": "propose_memory", "args": json.dumps(args, ensure_ascii=False), "id": "browser-memory", "index": 0,
+            }]))
+            return
+        if "save_memory" in self.bound_tools and user.text == "请记住：代码示例优先用 Python。" and not isinstance(messages[-1], ToolMessage):
+            args = {"key": "example_language", "content": "代码示例优先用 Python", "evidence": user.text,
+                    "scope": "global", "category": "preference"}
+            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                "name": "save_memory", "args": json.dumps(args, ensure_ascii=False), "id": "browser-explicit-memory", "index": 0,
+            }]))
+            return
+        if user.text in ("任务进度验证", "任务进度停止验证"):
+            history = messages[messages.index(user) + 1:]
+            completed = [item for item in history if isinstance(item, ToolMessage) and item.name == "update_task_plan"]
+            if not completed or (len(completed) == 1 and user.text == "任务进度验证"):
+                done = bool(completed)
+                steps = [{"id": "research", "title": "查阅资料", "status": "done" if done else "running"},
+                         {"id": "verify", "title": "保存并检查示例", "status": "done" if done else "pending"}]
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "update_task_plan", "args": json.dumps({"steps": steps}), "id": f"plan-{len(completed)}", "index": 0,
+                }]))
+                return
+            if user.text == "任务进度停止验证":
+                for _ in range(100):
+                    time.sleep(.05)
+                    yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": "正在检查。"}))
+            yield ChatGenerationChunk(message=AIMessageChunk(content="任务步骤已处理。"))
+            return
+        if user.text == "长命令输出":
+            if isinstance(messages[-1], ToolMessage):
+                reply = "命令执行完成。\n\n```text\nstdout\n```\n\n| 输出 |\n| --- |\n| 正常 |\n\n"
+                reply += "这里是用于验证聊天区滚动的正文。\n\n" * 25
+                yield ChatGenerationChunk(message=AIMessageChunk(content=reply))
+            else:
+                args = {"command": ["python", "-c", "print('Test command output for scrolling.\\n' * 140)"]}
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "run_command", "args": json.dumps(args), "id": "browser-command", "index": 0,
+                }]))
+            return
+        if user.text == "长思考":
+            yield ChatGenerationChunk(message=AIMessageChunk(
+                content="", additional_kwargs={"reasoning_content": "核对任务细节。\n" * 60},
+            ))
+            reply = "分析完成。\n\n" + "这里是用于验证聊天区滚动的正文。\n\n" * 25
+            yield ChatGenerationChunk(message=AIMessageChunk(content=reply))
+            return
+        if "长回复" in user.text:
+            for index in range(75):
+                time.sleep(0.05)
+                yield ChatGenerationChunk(message=AIMessageChunk(content=f"第 {index + 1} 段。这里是用于验证长对话阅读和滚动位置的正文内容。\n\n"))
+            return
+        if "停止" in user.text:
+            for _ in range(100):
+                time.sleep(0.05)
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": "正在分析。"}))
+        if "工具" in user.text and not isinstance(messages[-1], ToolMessage):
+            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                "name": "add_numbers", "args": '{"a":123,"b":456}', "id": "browser-sum", "index": 0,
+            }]))
+            return
+        reply = "计算结果是 **579**。" if "工具" in user.text else "已收到图片。" if isinstance(user.content, list) and any(isinstance(block, dict) and block.get("type") == "image_url" for block in user.content) else f"已收到，{user.text}"
+        if "格式测试" in user.text:
+            reply = "下面是一段代码。\n\n```python\nprint('hello')\n```\n\n| 项目 | 结果 |\n| --- | --- |\n| 状态 | 通过 |\n\n[查看文档](https://example.com/docs)"
+        if "模型选择验证" in user.text:
+            reply = f"已选 {self.selected_provider} / {self.selected_model} / {self.selected_thinking}"
+        yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": "确认任务内容。"}))
+        for text in reply:
+            time.sleep(0.005)
+            yield ChatGenerationChunk(message=AIMessageChunk(content=text))
+        yield ChatGenerationChunk(message=AIMessageChunk(content="", usage_metadata={
+            "input_tokens": 1000, "output_tokens": 20, "total_tokens": 1020,
+            "input_token_details": {"cache_read": 640},
+        }))
+
+
+directory = TemporaryDirectory(prefix="liteharness-web-test-")
+Path(directory.name, ".env").write_text(
+    "MODEL_PROVIDER=deepseek\nMODEL_API_KEY=browser-test\nOPENAI_API_KEY=browser-openai\nDASHSCOPE_API_KEY=browser-dashscope\n",
+    encoding="utf-8",
+)
+# 只在浏览器测试服务中替代模型工厂，完整走选择校验和真实图执行，不访问外部 API。
+runtime_module.create_model_from_settings = lambda settings, **kwargs: BrowserTestModel(
+    selected_model=settings.model_name, selected_provider=settings.provider, selected_thinking=settings.thinking,
+)
+memory_module.create_backend = FakeMem0
+app = create_app(Path(directory.name), model=BrowserTestModel())
