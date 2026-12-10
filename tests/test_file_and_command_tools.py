@@ -2,6 +2,7 @@ import codecs
 import contextlib
 import io
 import json
+import os
 import sys
 import time
 import unittest
@@ -122,6 +123,23 @@ class FileAndCommandTests(unittest.TestCase):
         self.assertEqual(result["returncode"], 7)
         self.assertIn("失败原因", result["stderr"])
         self.assertFalse(result["timed_out"])
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows CMD")
+    def test_cmd_preserves_quoted_paths_in_command(self):
+        for name in ("parsed", "parsed versions & archive"):
+            directory = self.workspace / name
+            directory.mkdir()
+            (directory / "sample.jsonl").touch()
+            for command in (
+                ["cmd", "/c", f'dir /b "{directory}"'],
+                ["cmd.exe", "/d", "/C", "dir", "/b", f'"{directory}"'],
+                [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "dir", "/b", str(directory)],
+            ):
+                with self.subTest(command=command):
+                    result = self.invoke("run_command", command=command)
+                    self.assertEqual(result["command"], command)
+                    self.assertEqual(result["returncode"], 0, result)
+                    self.assertEqual(result["stdout"].strip(), "sample.jsonl")
 
     def test_command_decodes_stdout_and_stderr_independently(self):
         stdout = "标准输出\n".encode("utf-8")
