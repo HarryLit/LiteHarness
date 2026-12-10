@@ -68,15 +68,17 @@ class BrowserTestModel(BaseChatModel):
                 done = bool(completed)
                 steps = [{"id": "research", "title": "查阅资料", "status": "done" if done else "running"},
                          {"id": "verify", "title": "保存并检查示例", "status": "done" if done else "pending"}]
-                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                yield ChatGenerationChunk(message=AIMessageChunk(content="我会先整理任务步骤。" if not done else "", tool_call_chunks=[{
                     "name": "update_task_plan", "args": json.dumps({"steps": steps}), "id": f"plan-{len(completed)}", "index": 0,
-                }]))
+                }], additional_kwargs={"reasoning_content": "核对完成步骤。" if done else "整理初始步骤。"}))
                 return
             if user.text == "任务进度停止验证":
                 for _ in range(100):
                     time.sleep(.05)
                     yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": "正在检查。"}))
-            yield ChatGenerationChunk(message=AIMessageChunk(content="任务步骤已处理。"))
+            yield ChatGenerationChunk(message=AIMessageChunk(
+                content="任务步骤已处理。", additional_kwargs={"reasoning_content": "整理最终回复。"},
+            ))
             return
         if user.text == "长命令输出":
             if isinstance(messages[-1], ToolMessage):

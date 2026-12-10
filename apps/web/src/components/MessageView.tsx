@@ -1,9 +1,12 @@
-import { Children, isValidElement, useEffect, useRef, useState } from "react";
+import { Children, Fragment, isValidElement, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Brain,
   Check,
   ChevronDown,
+  CircleCheck,
+  CircleX,
+  Clock3,
   Copy,
   Image as ImageIcon,
   LoaderCircle,
@@ -14,7 +17,8 @@ import { Tooltip } from "antd";
 import ReactMarkdown from "react-markdown";
 import type { LibrarySource } from "./LibrarySources";
 import remarkGfm from "remark-gfm";
-import type { Message } from "../api";
+import type { Message, RunTiming } from "../api";
+import TaskProgress from "./TaskProgress";
 
 const toolDisplayNames = new Map([
   ["search_library", "检索资料库"],
@@ -176,7 +180,7 @@ function Thinking({ message }: { message: Message }) {
     if (!manual.current) setOpen(streaming && !message.content);
   }, [streaming, Boolean(message.content)]);
   return (
-    <details className="thinking" open={open}>
+    <details className="thinking-disclosure" open={open}>
       <summary
         aria-expanded={open}
         onClick={(event) => {
@@ -189,26 +193,98 @@ function Thinking({ message }: { message: Message }) {
         <span>{streaming && !message.content ? "正在思考" : "思考过程"}</span>
         <ChevronDown size={13} />
       </summary>
-      <div className="thinking-content" role="group" aria-label="思考内容" tabIndex={0}>
+      <div className="thinking thinking-content" role="group" aria-label="思考内容" tabIndex={0}>
         {message.thinking}
       </div>
     </details>
   );
 }
 
-export default function MessageView({
-  message,
-  onImage,
-  onNotice,
-  sources,
-  onSource,
-}: {
+type HistoryState = "unopened" | "expanded" | "collapsed";
+
+function HistoryContent({ state, children }: { state: HistoryState; children: ReactNode }) {
+  return (
+    <div className="tool-history-content" inert={state !== "expanded"}>
+      <div>{state !== "unopened" && children}</div>
+    </div>
+  );
+}
+
+type MessageViewProps = {
   message: Message;
+  thinkingHistory?: HistoryState;
+  intermediate?: boolean;
   onImage: (src: string) => void;
   onNotice: (text: string) => void;
   sources?: Map<string, LibrarySource>;
   onSource?: (source: LibrarySource) => void;
+};
+
+export function ReplyMessages({ messages, active, run, ...viewProps }: Omit<MessageViewProps, "message" | "thinkingHistory" | "intermediate"> & {
+  messages: Message[];
+  active: boolean;
+  run?: RunTiming;
 }) {
+  const [history, setHistory] = useState<HistoryState>("unopened");
+  const showHistory = history === "expanded";
+  let latestToolIndex = -1;
+  let latestReplyIndex = -1;
+  messages.forEach((message, index) => {
+    if (message.role === "tool") latestToolIndex = index;
+    if (message.role === "assistant" && (message.content || message.images.length)) latestReplyIndex = index;
+  });
+  const previewToolIndex = active ? latestToolIndex : -1;
+  const finalReplyIndex = latestReplyIndex > latestToolIndex ? latestReplyIndex : -1;
+  const hasHistory = messages.some((message, index) =>
+    index !== previewToolIndex && (index !== finalReplyIndex || Boolean(message.thinking)),
+  );
+  const status = !run || run.status === "complete" ? "已完成"
+    : run.status === "cancelled" ? "已停止"
+    : run.status === "failed" ? "执行失败"
+    : run.status === "interrupted" ? "已中断" : "进行中";
+  const Icon = active ? Clock3 : run && run.status !== "complete" ? CircleX : CircleCheck;
+  const statusLabel = <><Icon size={15} aria-hidden="true" /><span>{status}</span></>;
+
+  return <>
+    {hasHistory ? (
+      <button
+        type="button"
+        className="reply-status tool-history-toggle"
+        aria-label={`${status}，${showHistory ? "收起" : "展开"}执行过程`}
+        aria-expanded={showHistory}
+        onClick={() => setHistory((previous) => previous === "expanded" ? "collapsed" : "expanded")}
+      >
+        {statusLabel}
+        <ChevronDown className="tool-history-chevron" size={15} aria-hidden="true" />
+      </button>
+    ) : <div className="reply-status">{statusLabel}</div>}
+    <TaskProgress run={run} />
+    {messages.map((message, index) => {
+      const historyOnly = index !== finalReplyIndex && index !== previewToolIndex;
+      const view = <MessageView
+        message={message}
+        intermediate={historyOnly && message.role === "assistant"}
+        thinkingHistory={index === finalReplyIndex ? history : undefined}
+        {...viewProps}
+      />;
+      return (
+        <Fragment key={message.id}>
+          {historyOnly ? <HistoryContent state={history}>{view}</HistoryContent> : view}
+        </Fragment>
+      );
+    })}
+  </>;
+}
+
+export default function MessageView({
+  message,
+  thinkingHistory,
+  intermediate = false,
+  onImage,
+  onNotice,
+  sources,
+  onSource,
+}: MessageViewProps) {
   if (message.role === "tool") {
     const toolName = message.name ?? "工具";
     const displayName = toolDisplayNames.get(toolName) ?? toolName;
@@ -285,7 +361,8 @@ export default function MessageView({
       </details>
     );
   }
-  if (!message.content && !message.thinking && !message.images.length)
+  const thinking = message.thinking ? <Thinking message={message} /> : null;
+  if (!message.content && !thinking && !message.images.length)
     return null;
   return (
     <article className={`message ${message.role}`}>
@@ -305,9 +382,9 @@ export default function MessageView({
             </span>
           </button>
         ))}
-        {message.thinking && <Thinking message={message} />}
+        {thinking && (thinkingHistory ? <HistoryContent state={thinkingHistory}>{thinking}</HistoryContent> : thinking)}
         {message.content && (
-          <div className="markdown">
+          <div className={intermediate ? "markdown execution-message" : "markdown"}>
             <MarkdownView content={message.content} onNotice={onNotice} sources={sources} onSource={onSource} />
           </div>
         )}

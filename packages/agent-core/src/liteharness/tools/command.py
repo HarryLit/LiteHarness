@@ -14,6 +14,27 @@ from liteharness.tools.command_output import read_output
 from liteharness.tools.filesystem import resolve_path
 
 
+def windows_command_line(arguments: list[str]) -> list[str] | str:
+    if Path(arguments[0]).name.lower() not in {"cmd", "cmd.exe"}:
+        return arguments
+    for index, option in enumerate(arguments[1:], start=1):
+        if option.lower() not in {"/c", "/k"} or index + 1 == len(arguments):
+            continue
+        command = arguments[index + 1:]
+        # CMD parses the text after /c or /k itself. CRT escaping would turn
+        # embedded double quotes into backslash-quote, which CMD reads literally.
+        if len(command) == 1:
+            script = command[0]
+        else:
+            script = " ".join(
+                argument if '"' in argument or (argument and not any(c.isspace() for c in argument))
+                else f'"{argument}"'
+                for argument in command
+            )
+        return f"{subprocess.list2cmdline(arguments[:index + 1])} {script}"
+    return arguments
+
+
 def stop_process(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
@@ -49,6 +70,7 @@ def create_command_tool(workspace: Path, folders: list[str] | None = None) -> Ba
         python/python3 自动替换为当前虚拟环境的解释器。
         默认超时 30 秒，输出保留头尾各最多 8000 字节。
         需要 PowerShell 语法时显式传入 ['powershell', '-NoProfile', '-Command', '命令']。
+        需要 CMD 语法时传入 ['cmd', '/c', '完整命令']，路径双引号写在命令字符串内。
         """
         if not command or not command[0].strip():
             raise ValueError("command 必须包含可执行程序及可选参数。")
@@ -59,7 +81,9 @@ def create_command_tool(workspace: Path, folders: list[str] | None = None) -> Ba
         if arguments[0].lower() in {"python", "python3", "python.exe", "python3.exe"}:
             arguments[0] = sys.executable
         environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        invocation = arguments
         if os.name == "nt":
+            invocation = windows_command_line(arguments)
             options = {
                 "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
             }
@@ -67,7 +91,7 @@ def create_command_tool(workspace: Path, folders: list[str] | None = None) -> Ba
             options = {"start_new_session": True}
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             process = subprocess.Popen(
-                arguments, cwd=directory, env=environment,
+                invocation, cwd=directory, env=environment,
                 stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **options,
             )
             timed_out = False

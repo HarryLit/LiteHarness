@@ -15,14 +15,15 @@ test("发送消息、展示工具并在刷新后恢复会话", async ({ page }, 
   await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page.getByText("计算结果是")).toBeVisible();
   const toolName = page.getByText("计算加法", { exact: true });
-  await expect(toolName).toBeVisible();
-  await expect(toolName).toBeVisible();
   const response = page.locator(".assistant-turn");
   await expect(response).toHaveCount(1);
   await expect(response.locator(".reply-status")).toHaveCount(1);
   await expect(response.locator(".reply-status")).toContainText("已完成");
   await expect(response.locator(".reply-elapsed")).toContainText(/用时 [1-9]\d* 秒/);
   await expect(response.locator(".reply-elapsed")).toBeVisible();
+  await expect(response.locator(".tool-card")).toHaveCount(0);
+  await response.getByRole("button", { name: "已完成，展开执行过程" }).click();
+  await expect(toolName).toBeVisible();
   await expect(response.locator(".tool-card")).toHaveCount(1);
   await response.locator(".tool-card summary").click();
   await expect(response.getByRole("group", { name: "计算加法详情" })).toBeVisible();
@@ -40,7 +41,9 @@ test("发送消息、展示工具并在刷新后恢复会话", async ({ page }, 
   await page.reload();
   await expect(page.getByText("计算结果是")).toBeVisible();
   await expect(page.locator(".reply-elapsed")).toContainText(/用时 [1-9]\d* 秒/);
-  await expect(toolName).toBeVisible();
+  await expect(toolName).toHaveCount(0);
+  await expect(page.locator(".thinking")).toHaveCount(0);
+  await page.getByRole("button", { name: "已完成，展开执行过程" }).click();
   await expect(page.getByText("思考过程", { exact: false })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -51,10 +54,23 @@ test("长思考在卡片内滚动，到底后接着滚动聊天区", async ({ pa
   await input.fill("长思考");
   await input.press("Enter");
   await expect(page.getByText("分析完成。", { exact: true })).toBeVisible();
-  const summary = page.locator(".thinking summary");
+  const history = page.getByRole("button", { name: /^已完成，(展开|收起)执行过程$/ });
+  const summary = page.locator(".thinking-disclosure > summary");
+  await expect(history).toHaveAttribute("aria-expanded", "false");
+  await expect(summary).toHaveCount(0);
+  await history.click();
   await expect(summary).toHaveAttribute("aria-expanded", "false");
+  const readThinkingGap = () => summary.evaluate((element) => {
+    const disclosure = element.parentElement!;
+    const reply = disclosure.closest(".message-body")!.querySelector(".markdown")!;
+    return reply.getBoundingClientRect().top - disclosure.getBoundingClientRect().bottom;
+  });
+  await expect.poll(readThinkingGap).toBe(9);
   await summary.click();
   const content = page.getByRole("group", { name: "思考内容" });
+  await expect.poll(readThinkingGap).toBe(9);
+  await expect(summary.locator("xpath=..")).toHaveCSS("margin-left", "0px");
+  await expect(content).toHaveCSS("margin-inline-start", "7px");
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 }]) {
     await page.setViewportSize(viewport);
     await expect(content).toBeVisible();
@@ -88,6 +104,9 @@ test("长思考在卡片内滚动，到底后接着滚动聊天区", async ({ pa
   await content.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await page.mouse.wheel(0, 240);
   await expect.poll(() => pageScroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(initialScroll);
+  await history.click();
+  await expect(content).toBeHidden();
+  await expect(page.getByText("分析完成。", { exact: true })).toBeVisible();
 });
 
 test("长命令输出在上下边缘都能接着滚动聊天区", async ({ page }) => {
@@ -99,6 +118,7 @@ test("长命令输出在上下边缘都能接着滚动聊天区", async ({ page 
   const conversation = page.getByRole("log", { name: "对话消息" });
   const pageScroll = page.locator(".page-scroll");
   await pageScroll.evaluate((element) => element.scrollTo(0, 0));
+  await page.getByRole("button", { name: "已完成，展开执行过程" }).click();
   await page.locator(".tool-card summary").click();
   const output = page.getByRole("group", { name: "执行命令详情" });
   await expect(output).toBeVisible();

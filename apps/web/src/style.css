@@ -481,14 +481,12 @@ button {
   background: transparent;
   font-family: inherit;
 }
-.thinking {
-  border-left: 2px solid #dcdee2;
-  padding-left: 13px;
-  margin: 0 0 17px;
+.thinking-disclosure {
+  margin: 0 0 9px;
   font-size: 14px;
   color: #8e9095;
 }
-.thinking summary {
+.thinking-disclosure > summary {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -497,10 +495,13 @@ button {
   list-style: none;
   font-size: 14px;
 }
-.thinking summary svg:last-child {
+.thinking-disclosure > summary svg:last-child {
   margin-left: 5px;
 }
 .thinking-content {
+  border-inline-start: 2px solid #dcdee2;
+  padding-inline-start: 13px;
+  margin-inline-start: 15px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 14px;
@@ -510,7 +511,7 @@ button {
   overflow-y: auto;
 }
 .tool-card {
-  margin: 10px 0 13px 31px;
+  margin: 10px 0 13px;
   background: #f9f9fa;
   border: 1px solid #e5e7ea;
   border-radius: 8px;
@@ -723,9 +724,6 @@ button {
   }
   .user .message-body {
     max-width: 90%;
-  }
-  .tool-card {
-    margin-left: 0;
   }
   .composer-region {
     padding: 12px 14px 12px;
@@ -1134,19 +1132,19 @@ button {
 .markdown tr:last-child td {
   border-bottom: 0;
 }
-.thinking {
+.thinking-disclosure {
   color: #80848b;
   font-size: 14px;
 }
-.thinking summary {
+.thinking-disclosure > summary {
   font-size: 14px;
   color: #7b7f88;
 }
-.thinking summary svg:last-child,
+.thinking-disclosure > summary svg:last-child,
 .tool-card summary > svg:last-child {
   transition: transform 0.15s;
 }
-.thinking[open] summary svg:last-child,
+.thinking-disclosure[open] > summary svg:last-child,
 .tool-card[open] summary > svg:last-child {
   transform: rotate(180deg);
 }
@@ -1771,9 +1769,6 @@ summary::-webkit-details-marker {
   .welcome h1 {
     font-size: 28px;
   }
-  .tool-card {
-    margin-left: 0;
-  }
   .modal {
     padding: 18px;
   }
@@ -1817,7 +1812,7 @@ summary::-webkit-details-marker {
   font-size: 14px;
 }
 .thinking,
-.thinking summary {
+.thinking-disclosure > summary {
   color: #62666e;
 }
 .code-header,
@@ -1943,10 +1938,8 @@ summary::-webkit-details-marker {
 .reply-elapsed { display: flex; align-items: center; gap: 6px; color: #8a8e96; font-size: 14px; margin-top: 14px; }
 .assistant-turn .message.assistant { margin: 0 0 10px; }
 .assistant-turn .message.assistant:last-child { margin-bottom: 0; }
-.assistant-turn .thinking { margin-bottom: 9px; }
 .assistant-turn .tool-card { margin-top: 6px; margin-bottom: 8px; }
 .assistant-turn .markdown .code-block pre { max-height: none; }
-@media (max-width: 640px) { .assistant-turn .tool-card { margin-left: 0; } }
 
 /* Compact, borderless tool events within an assistant response. */
 .assistant-turn .tool-card, .assistant-turn .tool-card.error {
@@ -1957,6 +1950,41 @@ summary::-webkit-details-marker {
 }
 .assistant-turn .tool-card > summary { min-height: 30px; padding: 4px 0; }
 .assistant-turn .tool-detail { border: 0; padding: 0 0 6px 24px; }
+.tool-history-toggle {
+  width: fit-content;
+  margin-bottom: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+.tool-history-chevron { transition: transform 160ms ease; }
+.tool-history-toggle[aria-expanded="false"] .tool-history-chevron { transform: rotate(-90deg); }
+.assistant-turn .tool-history-content .thinking {
+  margin-inline-start: 7px;
+}
+.tool-history-content {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 240ms ease, opacity 200ms ease, visibility 240ms;
+}
+.tool-history-content > div { min-height: 0; overflow: clip; display: flow-root; }
+.tool-history-content[inert] { grid-template-rows: 0fr; opacity: 0; visibility: hidden; }
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  :is(.thinking-disclosure, .tool-card) { interpolate-size: allow-keywords; }
+  :is(.thinking-disclosure, .tool-card)::details-content {
+    height: 0;
+    overflow: clip;
+    transition: height 240ms ease, content-visibility 240ms allow-discrete;
+  }
+  :is(.thinking-disclosure, .tool-card)[open]::details-content { height: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-history-chevron, .tool-history-content,
+  .thinking-disclosure > summary > svg:last-child, .tool-card summary > svg:last-child { transition: none; }
+  :is(.thinking-disclosure, .tool-card)::details-content { transition: none; }
+}
 
 /* Floating navigation and conversation header. */
 .app-shell { background: #fafafa; }
