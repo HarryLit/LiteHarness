@@ -2,8 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
-  CircleCheck,
-  CircleX,
   Clock3,
   Code2,
   Download,
@@ -26,28 +24,17 @@ import ProjectWorkspace from "./components/ProjectWorkspace";
 import CompactRecord from "./components/CompactRecord";
 import ContextPanel from "./components/ContextPanel";
 import ContextControl from "./components/ContextControl";
-import TaskProgress from "./components/TaskProgress";
 import SettingsPage from "./components/SettingsPage";
 import LibraryPage from "./components/LibraryPage";
 import { librarySources, LibraryCitationDialog, type LibrarySource } from "./components/LibrarySources";
 import { Composer } from "./components/Composer";
-import MessageView from "./components/MessageView";
+import MessageView, { ReplyMessages } from "./components/MessageView";
 import MessageTimeline from "./components/MessageTimeline";
 import Modal from "./components/Modal";
 import Sidebar from "./components/Sidebar";
 import ModelPicker, { thinkingLabel } from "./components/ModelPicker";
 import { useChat } from "./useChat";
 import { useConversationScroll } from "./useConversationScroll";
-
-function ReplyStatus({ run }: { run?: RunTiming }) {
-  const active = run?.status === "running" || run?.status === "stopping";
-  const status = !run || run.status === "complete" ? "已完成"
-    : run.status === "cancelled" ? "已停止"
-    : run.status === "failed" ? "执行失败"
-    : run.status === "interrupted" ? "已中断" : "进行中";
-  const Icon = active ? Clock3 : run && run.status !== "complete" ? CircleX : CircleCheck;
-  return <div className="reply-status"><Icon size={15} aria-hidden="true" />{status}</div>;
-}
 
 function ReplyElapsed({ run }: { run?: RunTiming }) {
   const [now, setNow] = useState(Date.now);
@@ -568,6 +555,8 @@ export default function App() {
                         message.images.length,
                     );
                     const sources = librarySources(replies);
+                    const runStatus = turn.user?.run?.status;
+                    const active = runStatus === "running" || runStatus === "stopping";
                     return (
                       <div
                         className="conversation-turn"
@@ -581,23 +570,20 @@ export default function App() {
                             onNotice={setNotice}
                           />
                         )}
-                        {(replies.length > 0 || (turn.user?.run && ["running", "stopping"].includes(turn.user.run.status))) && (
+                        {(replies.length > 0 || active) && (
                           <section
                             className="assistant-turn"
                             aria-label="AI 回复"
                           >
-                            <ReplyStatus run={turn.user?.run} />
-                            <TaskProgress run={turn.user?.run} />
-                            {replies.map((message) => (
-                              <MessageView
-                                key={message.id}
-                                message={message}
-                                onImage={setImage}
-                                onNotice={setNotice}
-                                sources={sources}
-                                onSource={setLibrarySource}
-                              />
-                            ))}
+                            <ReplyMessages
+                              messages={replies}
+                              active={active}
+                              run={turn.user?.run}
+                              onImage={setImage}
+                              onNotice={setNotice}
+                              sources={sources}
+                              onSource={setLibrarySource}
+                            />
                             <ReplyElapsed run={turn.user?.run} />
                           </section>
                         )}
