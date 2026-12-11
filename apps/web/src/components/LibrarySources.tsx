@@ -41,10 +41,13 @@ export function LibraryCitationDialog({ source, onClose }: { source: LibrarySour
 export function librarySources(messages: Message[]) {
   const sources = new Map<string, LibrarySource>();
   for (const message of messages) {
-    if (message.role !== "tool" || message.name !== "search_library" || message.status === "error") continue;
+    if (message.role !== "tool" || !["search_library", "delegate_task"].includes(message.name ?? "")
+      || message.status === "error" || message.status === "running") continue;
     let result: unknown;
     try {
-      result = JSON.parse(message.content);
+      const parsed = JSON.parse(message.content);
+      result = message.name === "delegate_task"
+        ? parsed?.tasks?.flatMap((task: { sources?: LibrarySource[] }) => task.sources ?? []) : parsed;
     } catch {
       continue;
     }

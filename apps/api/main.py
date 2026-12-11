@@ -26,6 +26,7 @@ from apps.api.storage import now
 from apps.api.folder_picker import router as folder_picker_router, validate_folders
 from apps.api.model_selection import ModelChoice
 from liteharness.config import ConfigError
+from liteharness.commands import CommandCatalog
 from liteharness.knowledge.library import LibraryError
 from liteharness.model_calls import ModelBusyError
 from liteharness.context_limits import context_steps, output_steps, normalize_reserve
@@ -64,6 +65,10 @@ class SummaryApply(BaseModel):
     token: str
 
 
+class SlashCommandInput(BaseModel):
+    text: str = Field(max_length=100000)
+
+
 def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) -> FastAPI:
     root = root or Path(__file__).resolve().parents[2]
 
@@ -92,6 +97,17 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
     app.include_router(folder_picker_router)
     app.add_exception_handler(LibraryError, library_error)
     app.include_router(library_router)
+
+    @app.get("/api/commands")
+    def list_commands():
+        return CommandCatalog(root / "commands").list("web")
+
+    @app.post("/api/commands/resolve")
+    def resolve_command(payload: SlashCommandInput):
+        try:
+            return CommandCatalog(root / "commands").resolve(payload.text, "web")
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get("/api/health")
     def health(request: Request):
@@ -319,18 +335,26 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
             raise HTTPException(422, str(error))
         return {"status": "saved"}
 
-    @app.post("/api/threads/{thread_id}/summary/preview")
-    def preview_summary(thread_id: str, body: ContextChoice, request: Request):
+    def summarize_thread(thread_id: str, body: ContextChoice, request: Request, *, compact: bool):
         runtime = request.app.state.runtime
         require_thread(runtime, thread_id)
         try:
-            return runtime.preview_summary(thread_id, ModelChoice(body.provider, body.model, body.thinking))
+            action = runtime.compact_summary if compact else runtime.preview_summary
+            return action(thread_id, ModelChoice(body.provider, body.model, body.thinking))
         except (ValueError, ConfigError) as error:
             raise HTTPException(409, str(error))
         except ModelBusyError as error:
             raise HTTPException(429, str(error))
         except APIError:
             raise HTTPException(502, "摘要模型调用失败，请检查服务商连接与配置后重试；原上下文未修改。") from None
+
+    @app.post("/api/threads/{thread_id}/summary/preview")
+    def preview_summary(thread_id: str, body: ContextChoice, request: Request):
+        return summarize_thread(thread_id, body, request, compact=False)
+
+    @app.post("/api/threads/{thread_id}/summary/compact")
+    def compact_summary(thread_id: str, body: ContextChoice, request: Request):
+        return summarize_thread(thread_id, body, request, compact=True)
 
     @app.post("/api/threads/{thread_id}/summary/apply")
     def apply_summary(thread_id: str, body: SummaryApply, request: Request):

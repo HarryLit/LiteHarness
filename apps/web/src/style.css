@@ -2420,6 +2420,7 @@ summary::-webkit-details-marker {
 .session-usage-summary dd { margin: 0; color: #35435a; text-align:right; }
 
 .compact-record { display: flex; align-items: center; gap: 12px; margin: 24px 0; }
+.compact-progress { justify-content: center; margin-inline: 0; }
 .compact-record::before, .compact-record::after { content: ""; height: 1px; background: #e3e7ed; flex: 1; }
 .compact-record-button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 20px; background: #f0f3f7; color: #778294; font-size: 14px; white-space: nowrap; transition: background .15s, color .15s; }
 .compact-record-button:hover { background: #e7ecf3; color: #35435b; }
@@ -2430,6 +2431,41 @@ summary::-webkit-details-marker {
 
 /* The conversation owns a fixed project and folder scope after its first request. */
 .composer-caption-left { display:flex; align-items:center; gap:14px; min-width:0; flex-wrap:wrap; }
+
+.slash-suggestions {
+  position: absolute;
+  z-index: 6;
+  inset: auto 12px calc(100% + 8px);
+  max-height: min(240px, 35dvh);
+  overflow: auto;
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #dbe2eb;
+  border-radius: 14px;
+  box-shadow: 0 8px 28px #10182818;
+}
+.slash-suggestions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.slash-suggestions li:hover,
+.slash-suggestions li[aria-selected="true"] { background: #eaf0f8; }
+.slash-suggestions span, .slash-help dd, .delegated-results > li > span { color: #5b6677; }
+.slash-help > div + div { margin-top: 12px; }
+.slash-help dt { font-weight: 600; overflow-wrap: anywhere; }
+.slash-help dd { margin-inline-start: 0; }
+.delegated-results { list-style: none; padding: 0; margin: 0; }
+.delegated-results > li { padding: 8px 0; overflow-wrap: anywhere; }
+.delegated-results > li + li { border-top: 1px solid #dbe2eb; }
+.delegated-results > li > span { margin-inline-start: 10px; }
 .project-workspace { display:flex; align-items:center; gap:6px; min-width:0; color:#7d899b; font-size:14px; }
 .project-workspace .conversation-project-select { width:150px; min-width:80px; font-size:14px; }
 .project-workspace .ant-select-disabled { color:#52617a; }

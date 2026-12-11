@@ -1,3 +1,4 @@
+import json
 import logging
 import queue
 import sqlite3
@@ -5,7 +6,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -25,7 +26,7 @@ from liteharness.memory import create_memory_tools
 from liteharness.memory_service import MemoryService
 from liteharness.knowledge.library import DocumentLibrary
 from liteharness.embedding import EmbeddingConfig
-from liteharness.knowledge.tool import library_search_tool
+from liteharness.knowledge.tool import delegated_library_tool, library_search_tool
 from liteharness.projects import DEFAULT_PROJECT_ID
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report, request_usage
 from liteharness.context_limits import context_steps, output_steps
@@ -42,6 +43,7 @@ from liteharness.tools.command import create_command_tool
 from liteharness.tools.location import create_location_tool
 from liteharness.skills import SkillCatalog
 from liteharness.progress import TaskPlan
+from liteharness.subagents import delegation_tool
 from liteharness.mcp_client import MCPRegistry
 
 
@@ -275,6 +277,8 @@ class AgentRuntime:
             messages = [self.system_message]
         folders = self.thread_folders(thread_id, project_id)
         tools = [*self.scoped_tools(folders), *self.mcp.tools(), TaskPlan().tool(), *create_memory_tools(self.memory, "", project_id=project_id)]
+        tools.extend([library_search_tool(self.library, project_id=project_id, projects=self.store.projects),
+                      delegation_tool(self.model, tools, self.model_calls)])
         core = self.memory.core_snapshot(project_id=project_id)
         messages = hide_previous_searches(messages, {"search_library", "search_memory"}, include_current=True)
         result = usage_report(self.prepare_context(messages, project_id, folders, core), tools, **settings)
@@ -288,52 +292,69 @@ class AgentRuntime:
                        "limits_source": definition.get("limits_source"), "limits_note": definition.get("limits_note")})
         return result
 
-    def preview_summary(self, thread_id, choice=None):
-        choice = choice or self.registry.default
+    @contextmanager
+    def summary_maintenance(self, thread_id):
         with self.lock:
-            if self.store.get(thread_id)["active_run_id"] or thread_id in self.maintenance:
+            thread = self.store.get(thread_id)
+            if not thread or thread["active_run_id"] or thread_id in self.maintenance:
                 raise ValueError("会话正在执行任务，请停止或等待完成后再摘要。")
             self.maintenance.add(thread_id)
         try:
-            model = self.selected_model(choice)
-            snapshot = self.history_graph.get_state(self.config(thread_id))
-            messages = snapshot.values.get("messages", [])
-            # 已无活跃任务时，待执行节点来自中断的检查点。预览只整理内存副本。
-            repairs = self.interruption_messages(
-                messages, "上次执行中断，可以继续当前对话。", "interrupted",
-            ) if snapshot.next else []
-            settings = self.archive.settings(choice.provider, choice.model, self.registry.model_definition(choice))
-            window = settings["context_window"]
-            chunk_chars = min(24000, max(1000, (window - settings["output_reserve"] - 2000) if window else 24000))
-            summary, tail = summarize_messages([*messages, *repairs], lambda values: self.model_calls.invoke(
-                lambda: self.usage_ledger.invoke(lambda: model.invoke(values), thread_id=thread_id, purpose="summary", provider=choice.provider, model=choice.model, inputs=[m.model_dump(mode="json") for m in values]), lambda: False), chunk_chars=chunk_chars)
-            token = uuid.uuid4().hex
-            with self.lock:
-                self.previews[thread_id] = {"token": token, "checkpoint": snapshot.config,
-                                            "summary": summary, "tail": tail, "repairs": repairs}
-            return {"token": token, "summary": summary.text, "retained_messages": len(tail)}
+            yield
         finally:
             with self.lock:
                 self.maintenance.discard(thread_id)
 
+    def build_summary(self, thread_id, choice, snapshot):
+        model = self.selected_model(choice)
+        messages = snapshot.values.get("messages", [])
+        # 待执行节点来自已中断的检查点，只在应用摘要时保存修复记录。
+        repairs = self.interruption_messages(
+            messages, "上次执行中断，可以继续当前对话。", "interrupted",
+        ) if snapshot.next else []
+        settings = self.archive.settings(choice.provider, choice.model, self.registry.model_definition(choice))
+        window = settings["context_window"]
+        chunk_chars = min(24000, max(1000, (window - settings["output_reserve"] - 2000) if window else 24000))
+        summary, tail = summarize_messages([*messages, *repairs], lambda values: self.model_calls.invoke(
+            lambda: self.usage_ledger.invoke(lambda: model.invoke(values), thread_id=thread_id, purpose="summary", provider=choice.provider, model=choice.model, inputs=[m.model_dump(mode="json") for m in values]), lambda: False), chunk_chars=chunk_chars)
+        return {"token": uuid.uuid4().hex, "checkpoint": snapshot.config,
+                "summary": summary, "tail": tail, "repairs": repairs}
+
+    def preview_summary(self, thread_id, choice=None):
+        with self.summary_maintenance(thread_id):
+            snapshot = self.history_graph.get_state(self.config(thread_id))
+            preview = self.build_summary(thread_id, choice or self.registry.default, snapshot)
+            with self.lock:
+                self.previews[thread_id] = preview
+            return {"token": preview["token"], "summary": preview["summary"].text,
+                    "retained_messages": len(preview["tail"])}
+
     def apply_summary(self, thread_id, token):
-        with self.lock:
-            if self.store.get(thread_id)["active_run_id"] or thread_id in self.maintenance:
-                raise ValueError("会话正在执行任务，不能应用摘要。")
-            preview = self.previews.get(thread_id)
+        with self.summary_maintenance(thread_id):
+            with self.lock:
+                preview = self.previews.get(thread_id)
             snapshot = self.history_graph.get_state(self.config(thread_id))
             if not preview or preview["token"] != token or preview["checkpoint"] != snapshot.config:
                 raise ValueError("摘要预览已过期，请重新生成。")
-            messages = snapshot.values.get("messages", [])
-            self.archive_messages(thread_id, [*messages, *preview.get("repairs", [])])
-            preview["summary"].response_metadata["compact_record"] = {"id": f"compact-{token}", "created_at": now()}
-            self.history_graph.update_state(self.config(thread_id), {"messages": [
-                RemoveMessage(id=REMOVE_ALL_MESSAGES), self.system_message, preview["summary"], *preview["tail"]]}, as_node="model")
-            self.archive_messages(thread_id, [preview["summary"]])
-            record = serialize_message(preview["summary"])
+            return self.commit_summary(thread_id, snapshot, preview)
+
+    def compact_summary(self, thread_id, choice):
+        with self.summary_maintenance(thread_id):
+            snapshot = self.history_graph.get_state(self.config(thread_id))
+            return self.commit_summary(thread_id, snapshot, self.build_summary(thread_id, choice, snapshot))
+
+    def commit_summary(self, thread_id, snapshot, preview):
+        messages = snapshot.values.get("messages", [])
+        summary = preview["summary"]
+        self.archive_messages(thread_id, [*messages, *preview["repairs"]])
+        summary.response_metadata["compact_record"] = {"id": f"compact-{preview['token']}", "created_at": now()}
+        self.history_graph.update_state(self.config(thread_id), {"messages": [
+            RemoveMessage(id=REMOVE_ALL_MESSAGES), self.system_message, summary, *preview["tail"]]}, as_node="model")
+        self.archive_messages(thread_id, [summary])
+        with self.lock:
             self.previews.pop(thread_id, None)
-            prune_checkpoints(self.checkpointer, thread_id)
-        return {"status": "applied", "record": record}
+        prune_checkpoints(self.checkpointer, thread_id)
+        return {"status": "applied", "record": serialize_message(summary)}
 
     def selected_model(self, choice: ModelChoice) -> BaseChatModel:
         settings = self.registry.settings(choice)
@@ -409,6 +430,14 @@ class AgentRuntime:
             self.store.set_plan(run.id, steps)
             run.emit("progress", run_id=run.id, thread_id=run.thread_id, run=self.store.run(run.id))
 
+        def record_call(call, values, purpose="chat"):
+            return self.usage_ledger.invoke(call, thread_id=run.thread_id, run_id=run.id,
+                purpose=purpose, provider=run.choice.provider, model=run.choice.model,
+                inputs=[m.model_dump(mode="json") for m in values])
+
+        def publish_delegation(call_id, items):
+            run.emit("tool_progress", message_id=f"tool-{call_id}", text=json.dumps({"tasks": items}, ensure_ascii=False))
+
         plan = TaskPlan(publish_plan)
 
         def process_tools(messages):
@@ -437,12 +466,17 @@ class AgentRuntime:
                 thread_id=run.thread_id, run_id=run.id, message_id=message.id)]
             tools.append(library_search_tool(self.library, project_id=run.project_id or 'default',
                                              projects=self.store.projects))
+            project_id = run.project_id or DEFAULT_PROJECT_ID
+            tools.append(delegation_tool(run.model, tools, self.model_calls,
+                system_context=inject_project([], self.store.project(project_id), folders=run.folders),
+                library_tool=delegated_library_tool(self.library, project_id=project_id),
+                should_stop=run.stop.is_set, record_call=lambda call, values: record_call(call, values, "delegation"),
+                publish=publish_delegation))
             graph = create_agent_graph(
                 run.model, tools, checkpointer=self.checkpointer, should_stop=run.stop.is_set,
                 prepare_messages=prepare, model_calls=self.model_calls, process_tools=process_tools,
                 model_identity={"provider": run.choice.provider, "model": run.choice.model},
-                record_call=lambda call, values: self.usage_ledger.invoke(call, thread_id=run.thread_id, run_id=run.id,
-                    provider=run.choice.provider, model=run.choice.model, inputs=[m.model_dump(mode="json") for m in values]),
+                record_call=record_call,
             )
             if graph.get_state(config).next:
                 self.settle(graph, config, "上次执行中断，可以继续当前对话。", "interrupted")

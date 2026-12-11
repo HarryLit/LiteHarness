@@ -37,11 +37,12 @@ class ModelCallRunner:
         def work():
             try:
                 try:
-                    result.put((True, context.run(call)))
+                    outcome = (True, context.run(call))
                 except BaseException as error:
-                    result.put((False, error))
-            finally:
+                    outcome = (False, error)
                 self.slots.release()
+                result.put(outcome)
+            finally:
                 with self.lock:
                     self.workers.discard(threading.current_thread())
 

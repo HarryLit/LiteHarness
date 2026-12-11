@@ -3,8 +3,11 @@ import io
 import json
 import sqlite3
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -168,6 +171,44 @@ class ContextMemoryTests(unittest.TestCase):
                 self.assertEqual(len(history), len(archive) + 3)
                 self.assertEqual([item for item in history if item["role"] == "compact"], [record])
                 self.assertTrue(any(m["role"] == "tool" for m in history))
+
+    def test_direct_compact_blocks_other_requests_until_the_summary_is_applied(self):
+        with TemporaryDirectory() as directory, scripted_model([
+            [{"content": "第一轮回答"}], [{"content": "第二轮回答"}], [{"content": "压缩摘要"}],
+        ]) as (model, _):
+            with TestClient(create_app(Path(directory), model=model)) as client:
+                thread_id = client.post("/api/threads").json()["id"]
+                chat(client, thread_id, "第一轮")
+                chat(client, thread_id, "第二轮")
+                runtime = client.app.state.runtime
+                original_history = runtime.history(thread_id)
+                model_choice = client.get("/api/models").json()["default"]
+                endpoint = f"/api/threads/{thread_id}/summary/compact"
+                ready, proceed = Event(), Event()
+                commit = runtime.commit_summary
+
+                def pause_before_apply(*args):
+                    ready.set()
+                    if not proceed.wait(10):
+                        raise RuntimeError("测试没有释放摘要应用步骤。")
+                    return commit(*args)
+
+                with patch.object(runtime, "commit_summary", side_effect=pause_before_apply), ThreadPoolExecutor(1) as pool:
+                    pending = pool.submit(client.post, endpoint, json=model_choice)
+                    try:
+                        self.assertTrue(ready.wait(10))
+                        self.assertEqual(client.post(endpoint, json=model_choice).status_code, 409)
+                        self.assertEqual(client.post("/api/chat", data={"thread_id": thread_id, "message": "抢先发送"}).status_code, 409)
+                        self.assertEqual(runtime.history(thread_id), original_history)
+                    finally:
+                        proceed.set()
+                    response = pending.result(10)
+                self.assertEqual(response.status_code, 200, response.text)
+                record = response.json()["record"]
+                self.assertEqual(record["role"], "compact")
+                self.assertTrue(record["content"].endswith("\n压缩摘要"))
+                self.assertEqual(runtime.history(thread_id), [*original_history, record])
+                self.assertNotIn(thread_id, runtime.maintenance)
 
     def test_summary_after_restart_with_pending_tool_does_not_require_an_extra_turn(self):
         with TemporaryDirectory() as directory, scripted_model([

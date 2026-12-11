@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { MAX_IMAGES, type Draft } from "../useChat";
+import type { SlashCommand } from "../slashCommands";
 const IMAGE_LIMIT_MESSAGE = "最多添加 10 张图片，请删除后再添加。";
 
 function ScrollToLatest({ viewport, body, enabled, hasNewer, onJump }: {
@@ -68,6 +69,7 @@ export const Composer = forwardRef<
     hasMessages: boolean;
     hasNewer: boolean;
     onJump: () => void;
+    commands: SlashCommand[];
   }
 >(function Composer(
   {
@@ -94,6 +96,7 @@ export const Composer = forwardRef<
     hasMessages,
     hasNewer,
     onJump,
+    commands,
   },
   forwardedRef,
 ) {
@@ -102,6 +105,25 @@ export const Composer = forwardRef<
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const [oversized, setOversized] = useState<File[]>([]);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [commandIndex, setCommandIndex] = useState(-1);
+  const [focused, setFocused] = useState(false);
+  const prefix = /^\/([a-zA-Z0-9-]*)$/.exec(draft.text)?.[1];
+  const matches = prefix !== undefined && focused && !busy && !disabled && online && dismissed !== draft.text
+    ? commands.filter((command) => command.name.startsWith(prefix)) : [];
+  const selectedCommand = matches[commandIndex];
+
+  function complete(command: SlashCommand) {
+    const text = command.usage;
+    onChange({ text });
+    setDismissed(text);
+    setCommandIndex(-1);
+    textarea.current?.focus();
+    if (text.includes(" ")) requestAnimationFrame(() => {
+      const start = text.indexOf("…");
+      textarea.current?.setSelectionRange(start, start + 1);
+    });
+  }
   const imageLimitReached = draft.files.length + oversized.length >= MAX_IMAGES;
   useEffect(() => { setOversized([]); }, [conversationId]);
   useEffect(() => { setOversized((previous) => previous.slice(0, Math.max(0, MAX_IMAGES - draft.files.length))); }, [draft.files.length]);
@@ -115,6 +137,7 @@ export const Composer = forwardRef<
     input.style.height = `${Math.min(190, Math.max(58, input.scrollHeight))}px`;
   }, [draft.text]);
   function chooseImages(files: File[]) {
+    if (disabled) return;
     const accepted: File[] = [];
     const rejected: File[] = [];
     const errors: string[] = [];
@@ -137,15 +160,22 @@ export const Composer = forwardRef<
   return (
     <div className="composer-region">
       <ScrollToLatest viewport={scrollViewport} body={scrollBody} enabled={hasMessages} hasNewer={hasNewer} onJump={onJump} />
+      {matches.length > 0 && <ul className="slash-suggestions" id="slash-suggestions" role="listbox" aria-label="斜杠命令">
+        {matches.map((command, index) => <li key={command.name} id={`slash-command-${command.name}`} role="option"
+          aria-selected={index === commandIndex} onPointerDown={(event) => event.preventDefault()} onClick={() => complete(command)}>
+          <strong>/{command.name}</strong><span>{command.description}</span>
+        </li>)}
+      </ul>}
       <form
         className={`composer ${dragging ? "dragging" : ""}`}
         onSubmit={(event) => {
           event.preventDefault();
-          if (draft.files.length <= MAX_IMAGES) onSend();
+          if (!disabled && draft.files.length <= MAX_IMAGES) onSend();
         }}
         onDragEnter={(event) => {
           if (event.dataTransfer.types.includes("Files")) {
             event.preventDefault();
+            if (disabled) return;
             dragDepth.current++;
             setDragging(true);
           }
@@ -153,7 +183,7 @@ export const Composer = forwardRef<
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes("Files")) {
             event.preventDefault();
-            event.dataTransfer.dropEffect = "copy";
+            event.dataTransfer.dropEffect = disabled ? "none" : "copy";
           }
         }}
         onDragLeave={(event) => {
@@ -206,16 +236,36 @@ export const Composer = forwardRef<
           value={draft.text}
           rows={2}
           aria-label="消息"
+          aria-controls={matches.length ? "slash-suggestions" : undefined}
+          aria-activedescendant={selectedCommand ? `slash-command-${selectedCommand.name}` : undefined}
           placeholder={
             busy ? "任务执行中，也可以先写下一条消息…" : "描述任务，或拖入图片…"
           }
           disabled={disabled}
-          onChange={(event) => onChange({ text: event.target.value })}
+          onFocus={() => setFocused(true)}
+          onBlur={() => { setFocused(false); setCommandIndex(-1); }}
+          onChange={(event) => { setDismissed(null); setCommandIndex(-1); onChange({ text: event.target.value }); }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (matches.length) {
+              if (event.key === "Escape") {
+                event.preventDefault(); setDismissed(draft.text); setCommandIndex(-1); return;
+              }
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const direction = event.key === "ArrowDown" ? 1 : -1;
+                const next = commandIndex < 0 ? (direction > 0 ? 0 : matches.length - 1)
+                  : (commandIndex + direction + matches.length) % matches.length;
+                setCommandIndex(next);
+                document.getElementById(`slash-command-${matches[next].name}`)?.scrollIntoView({ block: "nearest" });
+                return;
+              }
+              if (selectedCommand && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.ctrlKey))) {
+                event.preventDefault(); complete(selectedCommand); return;
+              }
+            }
             if (
-              event.key !== "Enter" ||
-              event.nativeEvent.isComposing ||
-              event.keyCode === 229
+              event.key !== "Enter"
             ) {
               return;
             }

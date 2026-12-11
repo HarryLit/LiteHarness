@@ -356,6 +356,10 @@ export function useChat() {
             : [...messages, updated],
         };
       });
+    } else if (event.type === "tool_progress" && event.message_id) {
+      setCache((previous) => ({ ...previous, [id]: (previous[id] ?? []).map((message) =>
+        message.id === event.message_id && message.status === "running"
+          ? { ...message, content: event.text ?? "" } : message) }));
     } else if (
       ["message", "tool_start", "tool_end"].includes(event.type) &&
       typeof event.message === "object"
@@ -379,12 +383,12 @@ export function useChat() {
     }
   }
 
-  async function send() {
+  async function send(expandedText?: string) {
     const originalKey = selectedRef.current ?? newDraftKey();
     const newProject = projectRef.current === "all" ? "default" : projectRef.current;
     const payload = draftsRef.current[originalKey] ?? emptyDraft;
     const choice = validChoice(originalKey);
-    const text = payload.text.trim();
+    const text = (expandedText ?? payload.text).trim();
     let id = selectedRef.current;
     if (
       (!text && !payload.files.length) ||
