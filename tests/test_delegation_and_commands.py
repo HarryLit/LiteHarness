@@ -10,6 +10,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, ToolMessage
 
 from apps.cli.main import chat
+from liteharness.commands import CommandCatalog
 from liteharness.model_calls import ModelCallRunner
 from liteharness.subagents import delegation_tool
 from liteharness.tools.filesystem import create_file_tools
@@ -86,6 +87,54 @@ class DelegationTests(unittest.TestCase):
                     self.assertTrue(runner.workers)
                 finally:
                     release.set()
+
+
+class CommandTests(unittest.TestCase):
+    def test_cli_compact_archives_and_applies_without_confirmation(self):
+        with TemporaryDirectory() as directory, scripted_model([
+            [{"content": "第一条回复"}], [{"content": "第二条回复"}],
+            [{"content": "压缩后的测试摘要"}], [{"content": "继续对话"}],
+        ]) as (model, requests):
+            root = Path(directory)
+            workspace = root / "workspace"
+            output = StringIO()
+            with patch("builtins.input", side_effect=["第一条消息", "第二条消息", "/compact", "继续", "/exit"]), redirect_stdout(output):
+                self.assertEqual(chat(model, workspace=workspace, env_file=root / ".env"), 0)
+            self.assertIn("已应用摘要", output.getvalue())
+            [archive] = list((workspace / ".history").glob("*.json"))
+            self.assertIn("第一条消息", archive.read_text(encoding="utf-8"))
+            self.assertIn("压缩后的测试摘要", requests[-1]["messages"][0]["content"])
+            self.assertNotIn("第一条消息", str(requests[-1]["messages"]))
+
+    def test_template_collision_and_exact_dispatch(self):
+        with TemporaryDirectory() as directory:
+            templates = Path(directory)
+            source = "---\ndescription: 检查主题\nparameters: [topic]\n---\n检查 {{topic}}"
+            (templates / "review.md").write_text(source, encoding="utf-8")
+            (templates / "new.md").write_text(source, encoding="utf-8")
+            with self.assertLogs("liteharness.commands", level="WARNING"):
+                commands = CommandCatalog(templates)
+            self.assertIn("exit", [item["name"] for item in commands.list("cli")])
+            self.assertEqual(commands.resolve("/exit", "web")["kind"], "unknown")
+            self.assertEqual(commands.resolve("/new", "web")["kind"], "builtin")
+            self.assertEqual(commands.resolve("/var/log/file", "web")["kind"], "text")
+            self.assertEqual(commands.resolve('/review {"topic":"{{topic}}"}', "web")["text"], "检查 {{topic}}")
+            with self.assertRaises(ValueError):
+                commands.resolve('/review {"extra":"test"}', "web")
+            with self.assertRaises(ValueError):
+                commands.resolve("/new x", "web")
+
+    def test_cli_dispatch_expands_template_and_unknown_can_send_raw(self):
+        inputs = ["/help", "/new", "/bad", "n", "/bad", "y", '/note {"topic":"日志"}', "/exit"]
+        with TemporaryDirectory() as directory, scripted_model([[{"content": "一"}], [{"content": "二"}]]) as (model, requests):
+            root = Path(directory)
+            (root / "commands").mkdir()
+            (root / "commands" / "note.md").write_text("---\ndescription: 整理\nparameters: [topic]\n---\n整理 {{topic}}", encoding="utf-8")
+            output = StringIO()
+            with patch("builtins.input", side_effect=inputs), redirect_stdout(output):
+                self.assertEqual(chat(model, workspace=root / "workspace", env_file=root / ".env"), 0)
+            self.assertIn("/compact", output.getvalue())
+            self.assertEqual([request["messages"][-1]["content"] for request in requests], ["/bad", "整理 日志"])
 
     def test_cli_delegates_via_tool_and_uses_result(self):
         with TemporaryDirectory() as directory, scripted_model([

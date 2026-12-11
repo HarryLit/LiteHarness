@@ -383,12 +383,12 @@ export function useChat() {
     }
   }
 
-  async function send() {
+  async function send(expandedText?: string) {
     const originalKey = selectedRef.current ?? newDraftKey();
     const newProject = projectRef.current === "all" ? "default" : projectRef.current;
     const payload = draftsRef.current[originalKey] ?? emptyDraft;
     const choice = validChoice(originalKey);
-    const text = payload.text.trim();
+    const text = (expandedText ?? payload.text).trim();
     let id = selectedRef.current;
     if (
       (!text && !payload.files.length) ||

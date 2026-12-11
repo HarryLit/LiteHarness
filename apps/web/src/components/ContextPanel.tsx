@@ -4,17 +4,22 @@ import type { ContextUsage, ModelChoice, Message } from "../api";
 import { formatTokens } from "../formatTokens";
 import ContextDetails from "./ContextDetails";
 
+type SummaryPreview = { token: string; summary: string; retained_messages: number };
+
+function requestSummaryPreview(threadId: string, choice: ModelChoice) {
+  return api<SummaryPreview>(`/api/threads/${threadId}/summary/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(choice) });
+}
+
 export default function ContextPanel({ threadId, choice, usage, busy, onUpdated, onCompacted }: {
   threadId: string | null; choice: ModelChoice | null; usage: ContextUsage | null; busy: boolean; onUpdated: () => Promise<void>; onCompacted: (threadId: string, message: Message) => void;
 }) {
   const [windowSize, setWindowSize] = useState(usage?.context_window?.toString() ?? "");
   const [reserve, setReserve] = useState(String(usage?.output_reserve ?? 4096));
   const [editing, setEditing] = useState(false);
-  const [preview, setPreview] = useState<{ token: string; summary: string; retained_messages: number } | null>(null);
+  const [preview, setPreview] = useState<SummaryPreview | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-
   useEffect(() => {
     if (usage && !editing) {
       setWindowSize(usage.context_window?.toString() ?? "");
@@ -86,7 +91,7 @@ export default function ContextPanel({ threadId, choice, usage, busy, onUpdated,
     <div><h3>压缩上下文</h3><p className="context-muted">先预览再应用，保留原始聊天记录。</p></div>
     <button disabled={disabled || !threadId || !choice} onClick={() => void perform(async () => {
       setPreview(null);
-      setPreview(await api(`/api/threads/${threadId}/summary/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(choice) }));
+      if (threadId && choice) setPreview(await requestSummaryPreview(threadId, choice));
       await onUpdated();
     })}>{working ? "正在处理…" : "生成摘要预览"}</button>
     {preview && <div className="context-summary-result"><pre className="summary-preview">{preview.summary}</pre><p>另保留最近一轮 {preview.retained_messages} 条消息。</p>

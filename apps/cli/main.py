@@ -17,6 +17,7 @@ from openai import APIConnectionError, APIError, APIStatusError
 
 from liteharness.api_logger import LLMApiLogger
 from liteharness.config import ConfigError, load_api_log_sse, load_model_max_concurrent_requests
+from liteharness.commands import CommandCatalog
 from liteharness.graph import create_agent_graph
 from liteharness.model import create_model
 from liteharness.messages import thinking_text
@@ -247,9 +248,9 @@ def chat(
     def prepare_messages(values, core):
         return inject_core_memory(skills.inject(inject_project(values, project, folders=folders)), core)
     messages: list[BaseMessage] = [system_message]
+    commands_dir = env_file.resolve().parent / "commands"
     parallelism = load_model_max_concurrent_requests(env_file)
-    summary_preview = None
-    print("LiteHarness Agent。/new 新建对话，/context 查看用量，/compact 预览摘要，/compact-apply 应用，/memories 查看偏好，/exit 退出。")
+    print("LiteHarness Agent。输入 /help 查看命令。")
     print(environment, flush=True)
     logger.info("%s", environment)
     for server in mcp.catalog():
@@ -264,48 +265,66 @@ def chat(
 
         if not user_input:
             continue
-        if user_input == "/exit":
+        command_name = None
+        if user_input.startswith("/"):
+            catalog = CommandCatalog(commands_dir)
+            try:
+                resolved = catalog.resolve(user_input, "cli")
+                if resolved["kind"] == "unknown":
+                    confirm = input(f"未知命令 /{resolved['name']}。输入 /help 查看命令。按原文发送？[y/N] ")
+                    if confirm.strip().lower() != "y":
+                        continue
+                elif resolved["kind"] == "builtin":
+                    command_name = resolved["name"]
+                elif resolved["kind"] == "prompt":
+                    user_input = resolved["text"]
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                continue
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 0
+        if command_name == "help":
+            print("\n".join(f"{item['usage']}  {item['description']}" for item in catalog.list("cli")))
+            continue
+        if command_name == "exit":
             return 0
-        if user_input == "/new":
+        if command_name == "new":
             messages = [system_message]
-            summary_preview = None
             print("已开始新对话。")
             continue
 
-        if user_input == "/memories":
+        if command_name == "memories":
             try:
                 memory_project = None if project_id == DEFAULT_PROJECT_ID else project_id
                 print(json.dumps(memory.search(project_id=memory_project, include_global=True), ensure_ascii=False, indent=2))
             except RuntimeError as error:
                 print(str(error), file=sys.stderr)
             continue
-        if user_input == "/context":
+        if command_name == "context":
             history = hide_previous_searches(messages, {"search_memory"}, include_current=True)
             core = memory.core_snapshot(project_id=project_id)
             estimate_tools = [*tools, TaskPlan().tool(), *create_memory_tools(memory, "", project_id=project_id),
                               delegation_tool(model, tools, ModelCallRunner(parallelism))]
             print(json.dumps(usage_report(prepare_messages(history, core), estimate_tools), ensure_ascii=False, indent=2))
             continue
-        if user_input == "/compact":
+        if command_name == "compact":
+            print("正在压缩上下文…", flush=True)
             try:
-                summary_preview = summarize_messages(messages, model.invoke)
-                print(summary_preview[0].text + "\n输入 /compact-apply 应用摘要；继续聊天会使本预览失效。")
-            except (ValueError, APIError) as error:
-                print(f"无法生成摘要：{error}", file=sys.stderr)
-            continue
-        if user_input == "/compact-apply":
-            if summary_preview is None:
-                print("请先用 /compact 生成摘要预览。")
+                summary, tail = summarize_messages(messages, model.invoke)
+                archive_path = directory / ".history" / f"{uuid.uuid4().hex}.json"
+                write_text(archive_path, json.dumps(messages_to_dict(messages), ensure_ascii=False, indent=2))
+            except (ValueError, APIError, OSError) as error:
+                print(f"无法压缩上下文：{error}", file=sys.stderr)
                 continue
-            archive_path = directory / ".history" / f"{uuid.uuid4().hex}.json"
-            write_text(archive_path, json.dumps(messages_to_dict(messages), ensure_ascii=False, indent=2))
-            messages = [system_message, summary_preview[0], *summary_preview[1]]
-            summary_preview = None
+            except KeyboardInterrupt:
+                print("\n已停止压缩，原上下文保留。")
+                continue
+            messages = [system_message, summary, *tail]
             print(f"已应用摘要，原上下文保存在 {archive_path}。")
             continue
 
         user_message = HumanMessage(content=user_input)
-        summary_preview = None
         def show_plan(steps):
             labels = {"pending": "待处理", "running": "进行中", "done": "已完成", "failed": "未完成"}
             print("\n[任务进度]\n" + "\n".join(f"{index + 1}. [{labels[step['status']]}] {step['title']}" for index, step in enumerate(steps)), flush=True)

@@ -35,6 +35,7 @@ import Sidebar from "./components/Sidebar";
 import ModelPicker, { thinkingLabel } from "./components/ModelPicker";
 import { useChat } from "./useChat";
 import { useConversationScroll } from "./useConversationScroll";
+import { resolveSlashCommand, useSlashCommands } from "./slashCommands";
 
 function ReplyElapsed({ run }: { run?: RunTiming }) {
   const [now, setNow] = useState(Date.now);
@@ -84,7 +85,21 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  useEffect(() => { setContextOpen(false); }, [chat.selected, chat.selection?.provider, chat.selection?.model]);
+  const [compactingThread, setCompactingThread] = useState<string | null>(null);
+  const compacting = useRef(false);
+  const selectedThread = useRef(chat.selected);
+  selectedThread.current = chat.selected;
+  const [commandHelp, setCommandHelp] = useState(false);
+  const [unknownCommand, setUnknownCommand] = useState<string | null>(null);
+  const commandRequest = useRef<AbortController | null>(null);
+  const commands = useSlashCommands(chat.connected, chat.draft.text.startsWith("/") || commandHelp);
+  const commandScope = JSON.stringify([chat.selected, chat.activeProjectId, chat.selection, chat.draft.text]);
+  const currentCommandScope = useRef(commandScope);
+  currentCommandScope.current = commandScope;
+  useEffect(() => {
+    setContextOpen(false); setUnknownCommand(null); setCommandHelp(false);
+  }, [chat.selected, chat.activeProjectId, chat.selection?.provider, chat.selection?.model, chat.selection?.thinking]);
+  useEffect(() => () => { commandRequest.current?.abort(); commandRequest.current = null; }, [commandScope]);
   const [renameTarget, setRenameTarget] = useState<Thread | null>(null);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
@@ -221,6 +236,79 @@ export default function App() {
     setDrawer(false);
     scroll.resume();
     if (!mobile) requestAnimationFrame(() => input.current?.focus());
+  }
+
+  async function sendMessage(expandedText?: string) {
+    if (compacting.current) return;
+    if (chat.hasNewer) {
+      try { await chat.loadLatest(); }
+      catch (error) { chat.setError(error instanceof Error ? error.message : "加载最新消息失败。"); return; }
+    }
+    if (compacting.current || currentCommandScope.current !== commandScope) return;
+    scroll.resume();
+    await chat.send(expandedText);
+  }
+
+  async function compactConversation(threadId: string, choice: NonNullable<typeof chat.selection>) {
+    compacting.current = true;
+    setCompactingThread(threadId);
+    setContextOpen(false);
+    scroll.resume();
+    try {
+      if (chat.hasNewer) await chat.loadLatest();
+      const result = await api<{ record: Message }>(`/api/threads/${threadId}/summary/compact`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(choice),
+      });
+      chat.appendCompact(threadId, result.record);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "压缩失败，请重试。";
+      if (selectedThread.current === threadId) chat.setError(message);
+      else setNotice(message);
+    } finally {
+      if (selectedThread.current === threadId) void chat.refreshContext().catch(() => undefined);
+      compacting.current = false;
+      setCompactingThread(null);
+    }
+  }
+
+  async function submitComposer() {
+    const text = chat.draft.text.trim();
+    if (chat.busy || compacting.current || commandRequest.current) return;
+    if (!/^\/[a-zA-Z][a-zA-Z0-9-]*(?:[ \t]|$)/.test(text)) {
+      await sendMessage();
+      return;
+    }
+    const controller = new AbortController();
+    commandRequest.current = controller;
+    try {
+      const resolved = await resolveSlashCommand(text, controller.signal);
+      if (controller.signal.aborted || currentCommandScope.current !== commandScope) return;
+      if (resolved.kind === "text" || resolved.kind === "prompt") {
+        await sendMessage(resolved.text);
+        return;
+      }
+      if (resolved.kind === "unknown") { setUnknownCommand(resolved.name); return; }
+      if (chat.draft.files.length) { chat.setError("运行内置命令前请移除待发送的图片。"); return; }
+      if (resolved.name === "compact" && (!chat.selected || !chat.selection)) {
+        chat.setError("请先在当前对话完成至少两轮聊天，再生成摘要。");
+        return;
+      }
+      chat.setError("");
+      chat.updateDraft({ text: "" });
+      if (resolved.name === "help") setCommandHelp(true);
+      if (resolved.name === "new") {
+        await chat.selectProject(chat.activeProjectId);
+        scroll.resume();
+      }
+      if (resolved.name === "context") setContextOpen(true);
+      if (resolved.name === "compact" && chat.selected && chat.selection) {
+        await compactConversation(chat.selected, chat.selection);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) chat.setError(error instanceof Error ? error.message : "命令执行失败。");
+    } finally {
+      if (commandRequest.current === controller) commandRequest.current = null;
+    }
   }
   function select(id: string) {
     backToChat();
@@ -513,6 +601,7 @@ export default function App() {
                   <p>一起梳理问题，或把想法变成可以运行的代码。</p>
                   <div className="suggestions">
                     <button
+                      disabled={compactingThread !== null}
                       onClick={() => {
                         chat.updateDraft({
                           text: "查看工作目录，介绍当前项目的结构。",
@@ -527,6 +616,7 @@ export default function App() {
                       <ArrowUpRight size={16} />
                     </button>
                     <button
+                      disabled={compactingThread !== null}
                       onClick={() =>
                         document
                           .querySelector<HTMLInputElement>(
@@ -601,6 +691,12 @@ export default function App() {
                     )}
                 </div>
               )}
+              {compactingThread !== null && compactingThread === chat.selected && (
+                <div className="working compact-progress" role="status">
+                  <LoaderCircle size={16} className="spin" aria-hidden="true" />
+                  正在压缩上下文…
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -608,7 +704,7 @@ export default function App() {
           conversationId={chat.selected}
           contextControl={<>
             <ProjectWorkspace projects={chat.projects} projectId={chat.activeProjectId} locked={chat.projectLocked} disabled={!chat.connected || chat.loading || chat.historyLoading} onChange={(id) => void chat.chooseConversationProject(id)} />
-            <ContextControl usage={chat.contextUsage} open={contextOpen} onOpenChange={setContextOpen} disabled={!chat.connected}>
+            <ContextControl usage={chat.contextUsage} open={contextOpen} onOpenChange={setContextOpen} disabled={!chat.connected || compactingThread !== null}>
             <ContextPanel threadId={chat.selected} choice={chat.selection} usage={chat.contextUsage} busy={chat.busy} onCompacted={chat.appendCompact} onUpdated={chat.refreshContext} />
           </ContextControl></>}
           ref={input}
@@ -622,6 +718,7 @@ export default function App() {
             void chat.loadLatest().catch((error) => { pendingLatest.current = false; chat.setError(error instanceof Error ? error.message : "加载最新消息失败。"); });
           }}
           draft={chat.draft}
+          commands={commands}
           model={selectedModel?.name || chat.model}
           thinking={
             chat.selection && selectedModel && selectedModel.thinking.length > 1
@@ -629,25 +726,30 @@ export default function App() {
               : undefined
           }
           onSelectModel={() => setModelPickerOpen(true)}
-          modelSelectionReady={Boolean(chat.catalog && chat.selection)}
+          modelSelectionReady={Boolean(chat.catalog && chat.selection && compactingThread === null)}
           onAddImages={chat.addImages}
           busy={chat.busy}
           stopping={chat.stopping}
           canStop={chat.canStop}
-          disabled={chat.loading || chat.historyLoading}
+          disabled={chat.loading || chat.historyLoading || compactingThread !== null}
           online={chat.connected && online}
           onChange={chat.updateDraft}
-          onSend={() => { void (async () => {
-            if (chat.hasNewer) {
-              try { await chat.loadLatest(); } catch (error) { chat.setError(error instanceof Error ? error.message : "加载最新消息失败。"); return; }
-            }
-            scroll.resume();
-            await chat.send();
-          })(); }}
+          onSend={() => void submitComposer()}
           onStop={() => void chat.stop()}
           onImage={setImage}
           onError={chat.setError}
         />
+        {commandHelp && <Modal title="斜杠命令" onClose={() => setCommandHelp(false)}>
+          <dl className="slash-help">{commands.map((command) => <div key={command.name}>
+            <dt>{command.usage}</dt><dd>{command.description}</dd>
+          </div>)}</dl>
+        </Modal>}
+        {unknownCommand && <Modal title={`未知命令 /${unknownCommand}`} onClose={() => setUnknownCommand(null)}>
+          <p>输入 /help 可查看可用命令。</p>
+          <button type="button" className="primary-button" onClick={() => {
+            setUnknownCommand(null); void sendMessage();
+          }}>按原文发送</button>
+        </Modal>}
         <div className="sr-only" role="status" aria-live="polite">
           {chat.busy
             ? working

@@ -98,13 +98,6 @@ test("手机上下文弹窗将未知缓存按未命中展示，点击外部关�
   const choice = (await (await page.request.get("/api/models")).json()).default;
   await page.request.put("/api/context/settings", { data: { ...choice, context_window: null, output_reserve: null } });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  const input = page.getByRole("textbox", { name: "消息", exact: true });
-  await expect(input).toBeEnabled();
-  await input.fill("手机上下文验证");
-  await page.getByRole("button", { name: "发送消息", exact: true }).click();
-  await expect(page.getByText("已收到，手机上下文验证", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "发送消息", exact: true })).toBeVisible();
   let cached: number | null = 0;
   await page.route("**/api/threads/*/context?*", async (route) => {
     const response = await route.fetch();
@@ -112,9 +105,11 @@ test("手机上下文弹窗将未知缓存按未命中展示，点击外部关�
     body.session_usage.cached_tokens = 0;
     body.session_usage.cache_hit_rate = 0;
     body.session_usage.uncached_tokens = 1024;
-    body.requests[0].cached_tokens = cached;
-    body.requests[0].uncached_tokens = cached === null ? null : 1000;
-    body.requests[0].cache_hit_rate = cached === null ? null : 0;
+    if (body.requests[0]) {
+      body.requests[0].cached_tokens = cached;
+      body.requests[0].uncached_tokens = cached === null ? null : 1000;
+      body.requests[0].cache_hit_rate = cached === null ? null : 0;
+    }
     await route.fulfill({ json: body });
   });
   await page.route("**/api/threads/*/usage", async (route) => {
@@ -123,6 +118,13 @@ test("手机上下文弹窗将未知缓存按未命中展示，点击外部关�
     body.cached_tokens = 0; body.cache_hit_rate = 0; body.uncached_tokens = 1024;
     await route.fulfill({ json: body });
   });
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await expect(input).toBeEnabled();
+  await input.fill("手机上下文验证");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect(page.getByText("已收到，手机上下文验证", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "发送消息", exact: true })).toBeVisible();
   const trigger = page.getByRole("button", { name: "上下文管理", exact: true });
   await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 1M tok/);
   await trigger.click();
@@ -135,6 +137,8 @@ test("手机上下文弹窗将未知缓存按未命中展示，点击外部关�
   await trigger.click();
   await expect(popup).toHaveCount(0);
   cached = null;
+  await page.reload();
+  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 1M tok/);
   await trigger.click();
   await expect(popup.locator(".context-cache-summary")).toContainText("0.0%");
   await popup.locator("summary").filter({ hasText: "请求明细" }).click();

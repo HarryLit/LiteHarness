@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -292,52 +292,69 @@ class AgentRuntime:
                        "limits_source": definition.get("limits_source"), "limits_note": definition.get("limits_note")})
         return result
 
-    def preview_summary(self, thread_id, choice=None):
-        choice = choice or self.registry.default
+    @contextmanager
+    def summary_maintenance(self, thread_id):
         with self.lock:
-            if self.store.get(thread_id)["active_run_id"] or thread_id in self.maintenance:
+            thread = self.store.get(thread_id)
+            if not thread or thread["active_run_id"] or thread_id in self.maintenance:
                 raise ValueError("会话正在执行任务，请停止或等待完成后再摘要。")
             self.maintenance.add(thread_id)
         try:
-            model = self.selected_model(choice)
-            snapshot = self.history_graph.get_state(self.config(thread_id))
-            messages = snapshot.values.get("messages", [])
-            # 已无活跃任务时，待执行节点来自中断的检查点。预览只整理内存副本。
-            repairs = self.interruption_messages(
-                messages, "上次执行中断，可以继续当前对话。", "interrupted",
-            ) if snapshot.next else []
-            settings = self.archive.settings(choice.provider, choice.model, self.registry.model_definition(choice))
-            window = settings["context_window"]
-            chunk_chars = min(24000, max(1000, (window - settings["output_reserve"] - 2000) if window else 24000))
-            summary, tail = summarize_messages([*messages, *repairs], lambda values: self.model_calls.invoke(
-                lambda: self.usage_ledger.invoke(lambda: model.invoke(values), thread_id=thread_id, purpose="summary", provider=choice.provider, model=choice.model, inputs=[m.model_dump(mode="json") for m in values]), lambda: False), chunk_chars=chunk_chars)
-            token = uuid.uuid4().hex
-            with self.lock:
-                self.previews[thread_id] = {"token": token, "checkpoint": snapshot.config,
-                                            "summary": summary, "tail": tail, "repairs": repairs}
-            return {"token": token, "summary": summary.text, "retained_messages": len(tail)}
+            yield
         finally:
             with self.lock:
                 self.maintenance.discard(thread_id)
 
+    def build_summary(self, thread_id, choice, snapshot):
+        model = self.selected_model(choice)
+        messages = snapshot.values.get("messages", [])
+        # 待执行节点来自已中断的检查点，只在应用摘要时保存修复记录。
+        repairs = self.interruption_messages(
+            messages, "上次执行中断，可以继续当前对话。", "interrupted",
+        ) if snapshot.next else []
+        settings = self.archive.settings(choice.provider, choice.model, self.registry.model_definition(choice))
+        window = settings["context_window"]
+        chunk_chars = min(24000, max(1000, (window - settings["output_reserve"] - 2000) if window else 24000))
+        summary, tail = summarize_messages([*messages, *repairs], lambda values: self.model_calls.invoke(
+            lambda: self.usage_ledger.invoke(lambda: model.invoke(values), thread_id=thread_id, purpose="summary", provider=choice.provider, model=choice.model, inputs=[m.model_dump(mode="json") for m in values]), lambda: False), chunk_chars=chunk_chars)
+        return {"token": uuid.uuid4().hex, "checkpoint": snapshot.config,
+                "summary": summary, "tail": tail, "repairs": repairs}
+
+    def preview_summary(self, thread_id, choice=None):
+        with self.summary_maintenance(thread_id):
+            snapshot = self.history_graph.get_state(self.config(thread_id))
+            preview = self.build_summary(thread_id, choice or self.registry.default, snapshot)
+            with self.lock:
+                self.previews[thread_id] = preview
+            return {"token": preview["token"], "summary": preview["summary"].text,
+                    "retained_messages": len(preview["tail"])}
+
     def apply_summary(self, thread_id, token):
-        with self.lock:
-            if self.store.get(thread_id)["active_run_id"] or thread_id in self.maintenance:
-                raise ValueError("会话正在执行任务，不能应用摘要。")
-            preview = self.previews.get(thread_id)
+        with self.summary_maintenance(thread_id):
+            with self.lock:
+                preview = self.previews.get(thread_id)
             snapshot = self.history_graph.get_state(self.config(thread_id))
             if not preview or preview["token"] != token or preview["checkpoint"] != snapshot.config:
                 raise ValueError("摘要预览已过期，请重新生成。")
-            messages = snapshot.values.get("messages", [])
-            self.archive_messages(thread_id, [*messages, *preview.get("repairs", [])])
-            preview["summary"].response_metadata["compact_record"] = {"id": f"compact-{token}", "created_at": now()}
-            self.history_graph.update_state(self.config(thread_id), {"messages": [
-                RemoveMessage(id=REMOVE_ALL_MESSAGES), self.system_message, preview["summary"], *preview["tail"]]}, as_node="model")
-            self.archive_messages(thread_id, [preview["summary"]])
-            record = serialize_message(preview["summary"])
+            return self.commit_summary(thread_id, snapshot, preview)
+
+    def compact_summary(self, thread_id, choice):
+        with self.summary_maintenance(thread_id):
+            snapshot = self.history_graph.get_state(self.config(thread_id))
+            return self.commit_summary(thread_id, snapshot, self.build_summary(thread_id, choice, snapshot))
+
+    def commit_summary(self, thread_id, snapshot, preview):
+        messages = snapshot.values.get("messages", [])
+        summary = preview["summary"]
+        self.archive_messages(thread_id, [*messages, *preview["repairs"]])
+        summary.response_metadata["compact_record"] = {"id": f"compact-{preview['token']}", "created_at": now()}
+        self.history_graph.update_state(self.config(thread_id), {"messages": [
+            RemoveMessage(id=REMOVE_ALL_MESSAGES), self.system_message, summary, *preview["tail"]]}, as_node="model")
+        self.archive_messages(thread_id, [summary])
+        with self.lock:
             self.previews.pop(thread_id, None)
-            prune_checkpoints(self.checkpointer, thread_id)
-        return {"status": "applied", "record": record}
+        prune_checkpoints(self.checkpointer, thread_id)
+        return {"status": "applied", "record": serialize_message(summary)}
 
     def selected_model(self, choice: ModelChoice) -> BaseChatModel:
         settings = self.registry.settings(choice)

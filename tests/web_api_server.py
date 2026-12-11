@@ -152,6 +152,9 @@ Path(directory.name, ".env").write_text(
     "MODEL_PROVIDER=deepseek\nMODEL_API_KEY=browser-test\nOPENAI_API_KEY=browser-openai\nDASHSCOPE_API_KEY=browser-dashscope\n",
     encoding="utf-8",
 )
+templates = Path(directory.name, "commands")
+templates.mkdir()
+(templates / "review.md").write_text("---\ndescription: 检查指定内容\nparameters: [topic]\n---\n检查 {{topic}}", encoding="utf-8")
 # 只在浏览器测试服务中替代模型工厂，完整走选择校验和真实图执行，不访问外部 API。
 runtime_module.create_model_from_settings = lambda settings, **kwargs: BrowserTestModel(
     selected_model=settings.model_name, selected_provider=settings.provider, selected_thinking=settings.thinking,
