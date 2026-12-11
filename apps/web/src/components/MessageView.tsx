@@ -26,6 +26,7 @@ const toolDisplayNames = new Map([
   ["read_webpage", "阅读网页"],
   ["read_skill", "读取 Skill"],
   ["update_task_plan", "更新任务进度"],
+  ["delegate_task", "委派资料助手"],
   ["save_memory", "保存记忆"],
   ["propose_memory", "提交记忆候选"],
   ["queue_memory", "提交记忆候选"],
@@ -298,8 +299,11 @@ export default function MessageView({
       result && typeof result === "object"
         ? (result as Record<string, unknown>)
         : null;
+    const delegated = toolName === "delegate_task" && Array.isArray(outcome?.tasks)
+      ? outcome.tasks as { task_id: string; task: string; status: string; answer?: string; error?: string }[] : [];
+    const unsettled = delegated.filter((task) => ["failed", "timeout", "cancelled"].includes(task.status)).length;
     const failed =
-      message.status === "error" ||
+      message.status === "error" || (delegated.length > 0 && unsettled === delegated.length) ||
       outcome?.timed_out ||
       (typeof outcome?.returncode === "number" && outcome.returncode !== 0);
     const status =
@@ -316,7 +320,7 @@ export default function MessageView({
           <span className={`tool-status ${status}`}>
             {status === "running" ? (
               <>
-                <LoaderCircle size={13} className="spin" /> 执行中
+                <LoaderCircle size={13} className="spin" /> {delegated.length ? `${delegated.filter((task) => task.status === "complete").length}/${delegated.length} 已完成` : "执行中"}
               </>
             ) : failed ? (
               <>
@@ -329,7 +333,7 @@ export default function MessageView({
               </>
             ) : (
               <>
-                <Check size={13} /> 已完成
+                <Check size={13} /> {unsettled ? `${unsettled} 项未完成` : "已完成"}
               </>
             )}
           </span>
@@ -356,7 +360,14 @@ export default function MessageView({
               <CopyButton text={text} label="复制结果" onNotice={onNotice} />
             )}
           </div>
-          <pre>{text || "等待执行结果…"}</pre>
+          {delegated.length ? <ul className="delegated-results">
+            {delegated.map((task) => <li key={task.task_id}>
+              <strong>{task.task}</strong>
+              <span>{({ pending: "等待中", running: "执行中", complete: "已完成", failed: "执行失败", timeout: "已超时", cancelled: "已取消" } as Record<string, string>)[task.status]}</span>
+              {task.answer && <MarkdownView content={task.answer} onNotice={onNotice} sources={sources} onSource={onSource} />}
+              {task.error && <p>{task.error}</p>}
+            </li>)}
+          </ul> : <pre>{text || "等待执行结果…"}</pre>}
         </div>
       </details>
     );

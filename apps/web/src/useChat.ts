@@ -356,6 +356,10 @@ export function useChat() {
             : [...messages, updated],
         };
       });
+    } else if (event.type === "tool_progress" && event.message_id) {
+      setCache((previous) => ({ ...previous, [id]: (previous[id] ?? []).map((message) =>
+        message.id === event.message_id && message.status === "running"
+          ? { ...message, content: event.text ?? "" } : message) }));
     } else if (
       ["message", "tool_start", "tool_end"].includes(event.type) &&
       typeof event.message === "object"

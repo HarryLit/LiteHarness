@@ -31,10 +31,30 @@ class BrowserTestModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         if "请压缩下列历史资料" in messages[0].text:
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="用户正在验证上下文管理。已完成前两轮对话，保留原始记录，继续当前任务。"))])
+        if "你是只读资料助手" in messages[0].text:
+            time.sleep(0.18)
+            if isinstance(messages[-1], ToolMessage):
+                row = json.loads(messages[-1].text)[0]
+                answer = AIMessage(content=f"找到部署说明。 [资料](#source-{row['id']})")
+            else:
+                assert self.bound_tools == {"list_directory", "read_file", "search_text", "search_library"}
+                answer = AIMessage(content="", tool_calls=[{
+                    "name": "search_library", "args": {"query": "部署口令"}, "id": "child-library",
+                }])
+            return ChatResult(generations=[ChatGeneration(message=answer)])
         raise AssertionError("浏览器测试必须使用流式模型调用")
 
     def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
         user = next(message for message in reversed(messages) if isinstance(message, HumanMessage))
+        if user.text == "委派资料助手验证":
+            if isinstance(messages[-1], ToolMessage):
+                result = json.loads(messages[-1].text)["tasks"][0]
+                yield ChatGenerationChunk(message=AIMessageChunk(content="委派结果：" + result["answer"]))
+            else:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "delegate_task", "args": '{"tasks":["查找部署说明"]}', "id": "browser-delegate", "index": 0,
+                }]))
+            return
         if user.text == "请查资料库中的部署口令":
             if isinstance(messages[-1], ToolMessage):
                 hits = json.loads(messages[-1].text)

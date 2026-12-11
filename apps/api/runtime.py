@@ -1,3 +1,4 @@
+import json
 import logging
 import queue
 import sqlite3
@@ -25,7 +26,7 @@ from liteharness.memory import create_memory_tools
 from liteharness.memory_service import MemoryService
 from liteharness.knowledge.library import DocumentLibrary
 from liteharness.embedding import EmbeddingConfig
-from liteharness.knowledge.tool import library_search_tool
+from liteharness.knowledge.tool import delegated_library_tool, library_search_tool
 from liteharness.projects import DEFAULT_PROJECT_ID
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report, request_usage
 from liteharness.context_limits import context_steps, output_steps
@@ -42,6 +43,7 @@ from liteharness.tools.command import create_command_tool
 from liteharness.tools.location import create_location_tool
 from liteharness.skills import SkillCatalog
 from liteharness.progress import TaskPlan
+from liteharness.subagents import delegation_tool
 from liteharness.mcp_client import MCPRegistry
 
 
@@ -275,6 +277,8 @@ class AgentRuntime:
             messages = [self.system_message]
         folders = self.thread_folders(thread_id, project_id)
         tools = [*self.scoped_tools(folders), *self.mcp.tools(), TaskPlan().tool(), *create_memory_tools(self.memory, "", project_id=project_id)]
+        tools.extend([library_search_tool(self.library, project_id=project_id, projects=self.store.projects),
+                      delegation_tool(self.model, tools, self.model_calls)])
         core = self.memory.core_snapshot(project_id=project_id)
         messages = hide_previous_searches(messages, {"search_library", "search_memory"}, include_current=True)
         result = usage_report(self.prepare_context(messages, project_id, folders, core), tools, **settings)
@@ -409,6 +413,14 @@ class AgentRuntime:
             self.store.set_plan(run.id, steps)
             run.emit("progress", run_id=run.id, thread_id=run.thread_id, run=self.store.run(run.id))
 
+        def record_call(call, values, purpose="chat"):
+            return self.usage_ledger.invoke(call, thread_id=run.thread_id, run_id=run.id,
+                purpose=purpose, provider=run.choice.provider, model=run.choice.model,
+                inputs=[m.model_dump(mode="json") for m in values])
+
+        def publish_delegation(call_id, items):
+            run.emit("tool_progress", message_id=f"tool-{call_id}", text=json.dumps({"tasks": items}, ensure_ascii=False))
+
         plan = TaskPlan(publish_plan)
 
         def process_tools(messages):
@@ -437,12 +449,17 @@ class AgentRuntime:
                 thread_id=run.thread_id, run_id=run.id, message_id=message.id)]
             tools.append(library_search_tool(self.library, project_id=run.project_id or 'default',
                                              projects=self.store.projects))
+            project_id = run.project_id or DEFAULT_PROJECT_ID
+            tools.append(delegation_tool(run.model, tools, self.model_calls,
+                system_context=inject_project([], self.store.project(project_id), folders=run.folders),
+                library_tool=delegated_library_tool(self.library, project_id=project_id),
+                should_stop=run.stop.is_set, record_call=lambda call, values: record_call(call, values, "delegation"),
+                publish=publish_delegation))
             graph = create_agent_graph(
                 run.model, tools, checkpointer=self.checkpointer, should_stop=run.stop.is_set,
                 prepare_messages=prepare, model_calls=self.model_calls, process_tools=process_tools,
                 model_identity={"provider": run.choice.provider, "model": run.choice.model},
-                record_call=lambda call, values: self.usage_ledger.invoke(call, thread_id=run.thread_id, run_id=run.id,
-                    provider=run.choice.provider, model=run.choice.model, inputs=[m.model_dump(mode="json") for m in values]),
+                record_call=record_call,
             )
             if graph.get_state(config).next:
                 self.settle(graph, config, "上次执行中断，可以继续当前对话。", "interrupted")

@@ -2430,6 +2430,12 @@ summary::-webkit-details-marker {
 
 /* The conversation owns a fixed project and folder scope after its first request. */
 .composer-caption-left { display:flex; align-items:center; gap:14px; min-width:0; flex-wrap:wrap; }
+
+.delegated-results > li > span { color: #5b6677; }
+.delegated-results { list-style: none; padding: 0; margin: 0; }
+.delegated-results > li { padding: 8px 0; overflow-wrap: anywhere; }
+.delegated-results > li + li { border-top: 1px solid #dbe2eb; }
+.delegated-results > li > span { margin-inline-start: 10px; }
 .project-workspace { display:flex; align-items:center; gap:6px; min-width:0; color:#7d899b; font-size:14px; }
 .project-workspace .conversation-project-select { width:150px; min-width:80px; font-size:14px; }
 .project-workspace .ant-select-disabled { color:#52617a; }

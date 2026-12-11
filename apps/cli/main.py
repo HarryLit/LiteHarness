@@ -4,6 +4,7 @@ import uuid
 import logging
 import sqlite3
 import sys
+from threading import Event
 from contextlib import closing
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from langgraph.graph.state import CompiledStateGraph
 from openai import APIConnectionError, APIError, APIStatusError
 
 from liteharness.api_logger import LLMApiLogger
-from liteharness.config import ConfigError, load_api_log_sse
+from liteharness.config import ConfigError, load_api_log_sse, load_model_max_concurrent_requests
 from liteharness.graph import create_agent_graph
 from liteharness.model import create_model
 from liteharness.messages import thinking_text
@@ -26,6 +27,8 @@ from liteharness.memory import create_memory_tools
 from liteharness.memory_remote import RemoteMemoryService
 from liteharness.skills import SkillCatalog
 from liteharness.progress import TaskPlan
+from liteharness.model_calls import ModelCallRunner
+from liteharness.subagents import delegation_tool
 from liteharness.mcp_client import MCPRegistry
 from liteharness.projects import DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report
@@ -244,6 +247,7 @@ def chat(
     def prepare_messages(values, core):
         return inject_core_memory(skills.inject(inject_project(values, project, folders=folders)), core)
     messages: list[BaseMessage] = [system_message]
+    parallelism = load_model_max_concurrent_requests(env_file)
     summary_preview = None
     print("LiteHarness Agent。/new 新建对话，/context 查看用量，/compact 预览摘要，/compact-apply 应用，/memories 查看偏好，/exit 退出。")
     print(environment, flush=True)
@@ -278,7 +282,9 @@ def chat(
         if user_input == "/context":
             history = hide_previous_searches(messages, {"search_memory"}, include_current=True)
             core = memory.core_snapshot(project_id=project_id)
-            print(json.dumps(usage_report(prepare_messages(history, core), [*tools, TaskPlan().tool(), *create_memory_tools(memory, "", project_id=project_id)]), ensure_ascii=False, indent=2))
+            estimate_tools = [*tools, TaskPlan().tool(), *create_memory_tools(memory, "", project_id=project_id),
+                              delegation_tool(model, tools, ModelCallRunner(parallelism))]
+            print(json.dumps(usage_report(prepare_messages(history, core), estimate_tools), ensure_ascii=False, indent=2))
             continue
         if user_input == "/compact":
             try:
@@ -309,13 +315,23 @@ def chat(
         core = memory.core_snapshot(project_id=project_id) if memory_enabled else ""
         memory_tools = create_memory_tools(memory, user_input, project_id=project_id,
                                            run_id=run_id, message_id=run_id, enabled=memory_enabled)
-        agent = create_agent_graph(model, [*tools, plan.tool(), *memory_tools],
-                                   prepare_messages=lambda values: prepare_messages(
-                                       hide_previous_searches(values, {"search_memory"}), core),
-                                   process_tools=lambda values: externalize_tools(values, directory / ".tool-results"))
         memory_success = False
         try:
-            new_messages = stream_agent_reply(agent, [*messages, user_message], max_steps)
+            with closing(ModelCallRunner(parallelism)) as runner:
+                stop = Event()
+                delegate = delegation_tool(model, tools, runner, max_steps=min(max_steps, 12),
+                    system_context=inject_project([], project, folders=folders),
+                    should_stop=stop.is_set,
+                    publish=lambda _, items: print("[子任务] " + " · ".join(
+                        f"{item['task']} [{item['status']}]" for item in items), flush=True))
+                agent = create_agent_graph(model, [*tools, plan.tool(), *memory_tools, delegate],
+                    prepare_messages=lambda values: prepare_messages(hide_previous_searches(values, {"search_memory"}), core),
+                    process_tools=lambda values: externalize_tools(values, directory / ".tool-results"))
+                try:
+                    new_messages = stream_agent_reply(agent, [*messages, user_message], max_steps)
+                except KeyboardInterrupt:
+                    stop.set()
+                    raise
             memory_success = bool(new_messages and isinstance(new_messages[-1], AIMessage) and new_messages[-1].text)
         except GraphRecursionError:
             logger.warning("本轮达到执行步数上限 %s", max_steps)
