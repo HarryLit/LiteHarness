@@ -58,6 +58,9 @@
 .library-search { display:flex; align-items:center; flex:1 1 185px; gap:8px; padding:0 10px; color:#5e697a; }
 .library-search:focus-within { outline:2px solid #7d91ad; outline-offset:1px; }
 .library-search input { min-width:0; width:100%; padding:9px 0; border:0; outline:none; background:transparent; }
+.library-search-clear { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; padding:4px; border-radius:6px; background:transparent; color:#8993a2; }
+.library-search-clear:hover { color:#35435a; background:#f0f3f7; }
+.library-search-loading { display:flex; align-items:center; gap:8px; color:#718096; font-size:14px; }
 .library-list, .library-empty { background:#fff; border:1px solid #dce1e9; border-radius:14px; }
 .library-list { margin:0; padding:0; list-style:none; }
 .library-list > li { min-height:60px; padding:11px 16px; flex-wrap:wrap; }

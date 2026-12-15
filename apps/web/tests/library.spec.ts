@@ -137,6 +137,28 @@ test("聊天自动检索资料库并查看历史引用", async ({ page, request 
 });
 
 
+test("检索时显示加载状态并可清空检索词", async ({ page }) => {
+  let finishSearch!: () => void;
+  const pending = new Promise<void>((resolve) => { finishSearch = resolve; });
+  await page.route("**/api/library/search?*", async (route) => {
+    await pending;
+    await route.fulfill({ json: [] });
+  });
+  await page.goto("/#/libraries");
+  const query = page.getByRole("textbox", { name: "检索词" });
+  await query.fill("测试");
+  await page.getByRole("button", { name: "检索", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "正在检索资料" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "检索中…" })).toBeDisabled();
+  finishSearch();
+  await expect(page.getByText("没有找到相关资料。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "正在检索资料" })).toHaveCount(0);
+  await page.getByRole("button", { name: "清空检索词" }).click();
+  await expect(query).toBeEmpty();
+  await expect(query).toBeFocused();
+  await expect(page.getByRole("button", { name: "清空检索词" })).toHaveCount(0);
+});
+
 test("上传时选择项目、修改归属并限定检索范围", async ({ page, request }) => {
   const project = await (await request.post("/api/projects", { data: { name: "资料项目" } })).json();
   const ids: string[] = [];
@@ -163,6 +185,7 @@ test("上传时选择项目、修改归属并限定检索范围", async ({ page,
     await dialog.getByRole("button", { name: "保存归属" }).click();
     await expect(row).toContainText("全局");
     await page.getByRole("combobox", { name: "检索范围" }).click();
+    await expect(page.locator(".ant-select-dropdown:visible .ant-select-item-option-content").getByText("全部资料", { exact: true })).toHaveCount(0);
     await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content").getByText("资料项目", { exact: true }).click();
     await page.getByRole("textbox", { name: "检索词" }).fill("SCOPEKEY");
     await page.getByRole("button", { name: "检索", exact: true }).click();
@@ -170,6 +193,12 @@ test("上传时选择项目、修改归属并限定检索范围", async ({ page,
     await page.getByRole("combobox", { name: "检索范围" }).click();
     await page.locator(".ant-select-dropdown:visible .ant-select-item-option-content").getByText("仅全局", { exact: true }).click();
     await page.getByRole("button", { name: "检索", exact: true }).click();
+    await expect(page.getByRole("region", { name: "检索测试" })).toContainText("SCOPEKEY 项目资料");
+    await page.locator(".library-scope-select").hover();
+    await page.locator(".library-scope-select .ant-select-clear").click();
+    const allSearch = page.waitForRequest((request) => request.url().includes("/library/search?") && request.url().includes("scope=all"));
+    await page.getByRole("button", { name: "检索", exact: true }).click();
+    await allSearch;
     await expect(page.getByRole("region", { name: "检索测试" })).toContainText("SCOPEKEY 项目资料");
     // An unselected owner uploads globally.
     await page.getByLabel("选择资料文件").setInputFiles({ ...file, name: "默认全局.txt", buffer: Buffer.from("DEFAULTGLOBAL") });

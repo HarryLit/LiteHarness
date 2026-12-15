@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from liteharness.progress import finish_steps
 from liteharness.projects import DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME
+from liteharness.subagents import MAX_AGENT_LAYERS
 
 
 def now() -> str:
@@ -51,6 +52,13 @@ class ThreadStore:
             columns = {row[1] for row in self.connection.execute("PRAGMA table_info(threads)")}
             if "use_library" not in columns:
                 self.connection.execute("ALTER TABLE threads ADD COLUMN use_library INTEGER NOT NULL DEFAULT 0")
+            for name, definition in {
+                "parent_thread_id": "TEXT", "root_thread_id": "TEXT",
+                "agent_mode": "TEXT", "agent_layer": "INTEGER NOT NULL DEFAULT 1",
+            }.items():
+                if name not in columns:
+                    self.connection.execute(f"ALTER TABLE threads ADD COLUMN {name} {definition}")
+            self.connection.execute("CREATE INDEX IF NOT EXISTS threads_parent ON threads(parent_thread_id)")
             if "library_ids_json" in columns:
                 self.connection.execute("UPDATE threads SET use_library=(json_array_length(library_ids_json) > 0)")
                 self.connection.execute("ALTER TABLE threads DROP COLUMN library_ids_json")
@@ -127,6 +135,30 @@ class ThreadStore:
             row = self.connection.execute("SELECT * FROM threads WHERE id=?", (identifier,)).fetchone()
             return self.decode_thread(row) if row is not None else None
 
+    def create_child(self, parent_id, mode, folders):
+        identifier, timestamp = uuid.uuid4().hex, now()
+        with self.lock, self.connection:
+            parent = self.get(parent_id)
+            if parent is None or parent["agent_layer"] >= MAX_AGENT_LAYERS:
+                raise ValueError("最多三层 Agent（含主 Agent）。")
+            self.connection.execute(
+                "INSERT INTO threads(id,title,created_at,updated_at,project_id,use_library,"
+                "workspace_folders,project_locked,parent_thread_id,root_thread_id,agent_mode,agent_layer) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (identifier, "新对话", timestamp, timestamp, parent["project_id"], parent["use_library"],
+                 json.dumps(folders), 1, parent_id, parent["root_thread_id"] or parent_id, mode, parent["agent_layer"] + 1),
+            )
+        return self.get(identifier)
+
+    def descendants(self, identifier):
+        with self.lock:
+            rows = self.connection.execute(
+                "WITH RECURSIVE tree(id) AS (SELECT id FROM threads WHERE parent_thread_id=? "
+                "UNION ALL SELECT t.id FROM threads t JOIN tree ON t.parent_thread_id=tree.id) "
+                "SELECT DISTINCT id FROM tree", (identifier,),
+            ).fetchall()
+            return [row["id"] for row in rows]
+
     def set_library_usage(self, identifier: str, enabled: bool) -> dict | None:
         with self.lock, self.connection:
             self.connection.execute("UPDATE threads SET use_library=? WHERE id=?", (int(enabled), identifier))
@@ -136,7 +168,7 @@ class ThreadStore:
         if filter_project:
             project_id = project_id or DEFAULT_PROJECT_ID
         with self.lock:
-            rows = self.connection.execute("SELECT * FROM threads" + (" WHERE project_id IS ?" if filter_project else "") + " ORDER BY updated_at DESC", (project_id,) if filter_project else ()).fetchall()
+            rows = self.connection.execute("SELECT * FROM threads WHERE parent_thread_id IS NULL" + (" AND project_id IS ?" if filter_project else "") + " ORDER BY updated_at DESC", (project_id,) if filter_project else ()).fetchall()
             return [self.decode_thread(row) for row in rows]
 
     def decode_thread(self, row):

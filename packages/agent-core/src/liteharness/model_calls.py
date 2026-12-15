@@ -23,10 +23,14 @@ class ModelCallRunner:
         self.lock = threading.Lock()
         self.workers: set[threading.Thread] = set()
 
-    def invoke(self, call: Callable, should_stop: Callable[[], bool]):
+    def invoke(self, call: Callable, should_stop: Callable[[], bool], *, wait_for_slot=False):
         if should_stop():
             raise RunCancelled()
-        if not self.slots.acquire(blocking=False):
+        if wait_for_slot:
+            while not self.slots.acquire(timeout=0.05):
+                if should_stop():
+                    raise RunCancelled()
+        elif not self.slots.acquire(blocking=False):
             raise ModelBusyError(f"模型请求并发已达上限（{self.max_calls}），可能仍有已停止的请求等待服务商返回，请稍后重试或调整 MODEL_MAX_CONCURRENT_REQUESTS。")
         if should_stop():
             self.slots.release()

@@ -12,6 +12,7 @@ from liteharness.request_tracking import active_request_tracker
 
 COUNTERS = ("request_count", "input_tokens", "output_tokens", "cached_tokens", "cache_unknown_requests",
             "input_unknown_requests", "output_unknown_requests", "pending_requests")
+COUNTER_COLUMNS = "thread_id,child_thread_id,status,input_tokens,output_tokens,cached_tokens"
 
 
 def now():
@@ -85,6 +86,11 @@ class UsageLedger:
                 CREATE TABLE IF NOT EXISTS usage_meta (key TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS deleted_usage_sessions (thread_id TEXT PRIMARY KEY);
             """)
+            columns = {row[1] for row in self.connection.execute("PRAGMA table_info(model_requests)")}
+            for name in ("child_thread_id", "root_run_id"):
+                if name not in columns:
+                    self.connection.execute(f"ALTER TABLE model_requests ADD COLUMN {name} TEXT")
+            self.connection.execute("CREATE INDEX IF NOT EXISTS requests_child ON model_requests(child_thread_id,started_at,id)")
         with self.lock:
             for row in self.connection.execute("SELECT id FROM model_requests WHERE status='pending'").fetchall():
                 self.update(row["id"], status="interrupted", finished_at=now())
@@ -100,22 +106,27 @@ class UsageLedger:
 
     def begin(self, identifier, **values):
         with self.lock, self.connection:
-            if self.connection.execute("SELECT 1 FROM deleted_usage_sessions WHERE thread_id=?", (values["thread_id"],)).fetchone():
+            if self.connection.execute("SELECT 1 FROM deleted_usage_sessions WHERE thread_id IN (?,?)",
+                                       (values["thread_id"], values.get("child_thread_id"))).fetchone():
                 return
             fields = {"id": identifier, "started_at": now(), **values}
             cursor = self.connection.execute("INSERT OR IGNORE INTO model_requests(" + ",".join(fields) + ") VALUES(" + ",".join("?" for _ in fields) + ")", tuple(fields.values()))
             if cursor.rowcount:
-                row = self.connection.execute("SELECT id,thread_id,status,input_tokens,output_tokens,cached_tokens FROM model_requests WHERE id=?", (identifier,)).fetchone()
+                row = self.connection.execute(f"SELECT {COUNTER_COLUMNS} FROM model_requests WHERE id=?", (identifier,)).fetchone()
                 self._delta(row["thread_id"], {}, contribution(row))
+                if row["child_thread_id"]:
+                    self._delta(row["child_thread_id"], {}, contribution(row))
 
     def update(self, identifier, **values):
         with self.lock, self.connection:
-            row = self.connection.execute("SELECT id,thread_id,status,input_tokens,output_tokens,cached_tokens FROM model_requests WHERE id=?", (identifier,)).fetchone()
+            row = self.connection.execute(f"SELECT {COUNTER_COLUMNS} FROM model_requests WHERE id=?", (identifier,)).fetchone()
             if row is None:
                 return
             self.connection.execute("UPDATE model_requests SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), identifier))
-            fresh = self.connection.execute("SELECT id,thread_id,status,input_tokens,output_tokens,cached_tokens FROM model_requests WHERE id=?", (identifier,)).fetchone()
+            fresh = self.connection.execute(f"SELECT {COUNTER_COLUMNS} FROM model_requests WHERE id=?", (identifier,)).fetchone()
             self._delta(row["thread_id"], contribution(row), contribution(fresh))
+            if row["child_thread_id"]:
+                self._delta(row["child_thread_id"], contribution(row), contribution(fresh))
 
     @staticmethod
     def usage_fields(value, source):
@@ -162,11 +173,15 @@ class UsageLedger:
     def delete(self, thread_id):
         with self.lock, self.connection:
             self.connection.execute("INSERT OR IGNORE INTO deleted_usage_sessions VALUES(?)", (thread_id,))
-            self.connection.execute("DELETE FROM model_requests WHERE thread_id=?", (thread_id,))
+            for row in self.connection.execute(f"SELECT {COUNTER_COLUMNS} FROM model_requests WHERE child_thread_id=?", (thread_id,)):
+                self._delta(row["thread_id"], contribution(row), {})
+            self.connection.execute("DELETE FROM model_requests WHERE thread_id=? OR child_thread_id=?", (thread_id, thread_id))
             self.connection.execute("DELETE FROM session_usage WHERE thread_id=?", (thread_id,))
 
-    def invoke(self, call, *, thread_id, run_id=None, purpose="chat", provider=None, model=None, inputs=None):
-        tracker = AttemptTracker(self, dict(thread_id=thread_id, run_id=run_id, purpose=purpose, provider=provider, model=model), inputs)
+    def invoke(self, call, *, thread_id, run_id=None, child_thread_id=None, root_run_id=None,
+               purpose="chat", provider=None, model=None, inputs=None):
+        tracker = AttemptTracker(self, dict(thread_id=thread_id, run_id=run_id, child_thread_id=child_thread_id,
+            root_run_id=root_run_id, purpose=purpose, provider=provider, model=model), inputs)
         token = active_request_tracker.set(tracker)
         try:
             result = call()

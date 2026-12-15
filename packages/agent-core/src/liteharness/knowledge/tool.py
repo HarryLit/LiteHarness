@@ -9,17 +9,6 @@ from .library import DocumentLibrary, LibraryError
 TOOL_RECALL_LIMIT = 10
 
 
-def delegated_library_tool(library: DocumentLibrary, *, project_id: str):
-    search = library_search_tool(library, project_id=project_id)
-
-    @tool
-    def search_library(query: str) -> str:
-        """搜索当前项目和全局资料。引用时使用结果里的实际片段 ID。"""
-        return search.invoke({"query": query})
-
-    return search_library
-
-
 def library_search_tool(library: DocumentLibrary, *, project_id: str = 'default',
                         projects: Callable[[], list[dict]] | None = None):
     @tool

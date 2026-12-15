@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -271,8 +271,8 @@ export default function App() {
     }
   }
 
-  async function submitComposer() {
-    const text = chat.draft.text.trim();
+  async function submitComposer(commandText?: string) {
+    const text = (commandText ?? chat.draft.text).trim();
     if (chat.busy || compacting.current || commandRequest.current) return;
     if (!/^\/[a-zA-Z][a-zA-Z0-9-]*(?:[ \t]|$)/.test(text)) {
       await sendMessage();
@@ -423,6 +423,7 @@ export default function App() {
         )
       ? "正在执行工具…"
       : "正在处理…";
+  const messageList = useMemo(() => {
   const turns: { user?: Message; compact?: Message; replies: Message[] }[] = [];
   for (const message of chat.messages) {
     if (message.role === "compact") turns.push({ compact: message, replies: [] });
@@ -432,6 +433,73 @@ export default function App() {
       turns[turns.length - 1].replies.push(message);
     }
   }
+    return (
+                <div className="messages">
+                  {turns.map((turn, index) => {
+                    if (turn.compact) return <CompactRecord key={turn.compact.id} message={turn.compact} />;
+                    const replies = turn.replies.filter(
+                      (message) =>
+                        message.role === "tool" ||
+                        message.content ||
+                        message.thinking ||
+                        message.images.length,
+                    );
+                    const sources = librarySources(replies);
+                    const runStatus = turn.user?.run?.status;
+                    const active = runStatus === "running" || runStatus === "stopping";
+                    return (
+                      <div
+                        className="conversation-turn"
+                        key={turn.user?.id ?? `initial-${index}`}
+                        data-user-message-id={turn.user?.id}
+                      >
+                        {turn.user && (
+                          <MessageView
+                            message={turn.user}
+                            onImage={setImage}
+                            onNotice={setNotice}
+                          />
+                        )}
+                        {(replies.length > 0 || active) && (
+                          <section
+                            className="assistant-turn"
+                            aria-label="AI 回复"
+                          >
+                            <ReplyMessages
+                              messages={replies}
+                              active={active}
+                              run={turn.user?.run}
+                              onImage={setImage}
+                              onNotice={setNotice}
+                              sources={sources}
+                              onSource={setLibrarySource}
+                            />
+                            <ReplyElapsed run={turn.user?.run} />
+                          </section>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {chat.busy &&
+                    !chat.messages.some(
+                      (message) => message.status === "streaming",
+                    ) && (
+                      <div className="working" role="status">
+                        <LoaderCircle size={14} className="spin" />
+                        {working}
+                      </div>
+                    )}
+                  {compactingThread !== null && compactingThread === chat.selected && (
+                    <div className="compact-record" role="status">
+                      <span className="compact-record-button compact-progress">
+                        <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                        正在压缩上下文…
+                      </span>
+                    </div>
+                  )}
+                </div>
+    );
+  }, [chat.messages, chat.busy, chat.selected, compactingThread, working]);
   return (
     <div className="page-scroll" ref={scroll.viewport}>
     <div
@@ -634,68 +702,7 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="messages">
-                  {turns.map((turn, index) => {
-                    if (turn.compact) return <CompactRecord key={turn.compact.id} message={turn.compact} />;
-                    const replies = turn.replies.filter(
-                      (message) =>
-                        message.role === "tool" ||
-                        message.content ||
-                        message.thinking ||
-                        message.images.length,
-                    );
-                    const sources = librarySources(replies);
-                    const runStatus = turn.user?.run?.status;
-                    const active = runStatus === "running" || runStatus === "stopping";
-                    return (
-                      <div
-                        className="conversation-turn"
-                        key={turn.user?.id ?? `initial-${index}`}
-                        data-user-message-id={turn.user?.id}
-                      >
-                        {turn.user && (
-                          <MessageView
-                            message={turn.user}
-                            onImage={setImage}
-                            onNotice={setNotice}
-                          />
-                        )}
-                        {(replies.length > 0 || active) && (
-                          <section
-                            className="assistant-turn"
-                            aria-label="AI 回复"
-                          >
-                            <ReplyMessages
-                              messages={replies}
-                              active={active}
-                              run={turn.user?.run}
-                              onImage={setImage}
-                              onNotice={setNotice}
-                              sources={sources}
-                              onSource={setLibrarySource}
-                            />
-                            <ReplyElapsed run={turn.user?.run} />
-                          </section>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {chat.busy &&
-                    !chat.messages.some(
-                      (message) => message.status === "streaming",
-                    ) && (
-                      <div className="working" role="status">
-                        <LoaderCircle size={14} className="spin" />
-                        {working}
-                      </div>
-                    )}
-                </div>
-              )}
-              {compactingThread !== null && compactingThread === chat.selected && (
-                <div className="working compact-progress" role="status">
-                  <LoaderCircle size={16} className="spin" aria-hidden="true" />
-                  正在压缩上下文…
-                </div>
+                messageList
               )}
             </div>
           </div>
@@ -735,6 +742,7 @@ export default function App() {
           online={chat.connected && online}
           onChange={chat.updateDraft}
           onSend={() => void submitComposer()}
+          onExecuteCommand={(text) => void submitComposer(text)}
           onStop={() => void chat.stop()}
           onImage={setImage}
           onError={chat.setError}

@@ -32,9 +32,11 @@ test("手动记忆默认全局，可增删关联项目且范围隔离", async ({
 
   await manual.getByRole("button", { name: "编辑记忆", exact: true }).click();
   await projects.click();
+  await projects.fill("记忆项目甲");
   await expect(option("记忆项目甲")).toBeVisible();
   await expect(option("默认项目")).toHaveCount(0);
   await option("记忆项目甲").click();
+  await projects.fill("记忆项目乙");
   await option("记忆项目乙").click();
   await projects.press("Escape");
   await dialog.getByRole("button", { name: "保存记忆" }).click();

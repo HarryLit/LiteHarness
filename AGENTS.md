@@ -16,7 +16,7 @@ LiteHarness 是面向个人的 AI Agent 框架。修改前先确认需求涉及 
 ```powershell
 if (-not (Test-Path .venv)) { python -m venv .venv }
 .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt -r requirements.txt
-npm.cmd ci
+npm ci
 ```
 
 首次启动时参考 `.env.example` 配置 `.env`，保留已有本地配置。分别在两个终端启动后端和前端。
@@ -26,7 +26,7 @@ npm.cmd ci
 .\.venv\Scripts\python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
 # 前端，端口 5173，/api 代理到后端
-npm.cmd run dev:web
+npm run dev:web
 ```
 
 ## 通用开发约定
@@ -44,9 +44,9 @@ npm.cmd run dev:web
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-npm.cmd run build
+npm run build
 # 以资料库为例，按实际改动替换测试文件名
-npm.cmd test --workspace apps/web -- library.spec.ts
+npm test --workspace apps/web -- library.spec.ts
 ```
 
 - Windows 上运行 Playwright 前需安装 Microsoft Edge。Playwright 会启动独立的本地测试服务，使用演示数据和端口 8001、5174。需要测试配置或外部服务时，优先使用模拟响应和合成数据。

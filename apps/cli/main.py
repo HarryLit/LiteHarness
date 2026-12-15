@@ -4,6 +4,7 @@ import uuid
 import logging
 import sqlite3
 import sys
+import time
 from threading import Event
 from contextlib import closing
 from pathlib import Path
@@ -18,18 +19,18 @@ from openai import APIConnectionError, APIError, APIStatusError
 from liteharness.api_logger import LLMApiLogger
 from liteharness.config import ConfigError, load_api_log_sse, load_model_max_concurrent_requests
 from liteharness.commands import CommandCatalog
-from liteharness.graph import create_agent_graph
+from liteharness.graph import RunCancelled, create_agent_graph
 from liteharness.model import create_model
 from liteharness.messages import thinking_text
 from liteharness.prompts import create_system_message, merge_system_messages
 from liteharness.runtime_environment import describe_environment
-from liteharness.tools import get_tools
+from liteharness.tools import InteractiveTools, get_tools
 from liteharness.memory import create_memory_tools
 from liteharness.memory_remote import RemoteMemoryService
 from liteharness.skills import SkillCatalog
 from liteharness.progress import TaskPlan
 from liteharness.model_calls import ModelCallRunner
-from liteharness.subagents import delegation_tool
+from liteharness.subagents import CHILD_TIMEOUT_SECONDS, DelegationBudget, completed_history, delegation_tools, result_sources
 from liteharness.mcp_client import MCPRegistry
 from liteharness.projects import DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report
@@ -241,7 +242,7 @@ def chat(
     tools = get_tools(directory, env_file=env_file, folders=folders)
     skills = SkillCatalog(env_file.resolve().parent / "skills")
     mcp = MCPRegistry(env_file.resolve().parent / "mcp.json")
-    tools.extend([skills.tool(), *mcp.tools()])
+    tools.append(skills.tool())
     memory = RemoteMemoryService(env_file.resolve().parent)
     environment = describe_environment(directory)
     system_message = create_system_message(directory, environment)
@@ -250,6 +251,72 @@ def chat(
     messages: list[BaseMessage] = [system_message]
     commands_dir = env_file.resolve().parent / "commands"
     parallelism = load_model_max_concurrent_requests(env_file)
+    session_id = uuid.uuid4().hex
+
+    def show_plan(steps):
+        labels = {"pending": "待处理", "running": "进行中", "done": "已完成", "failed": "未完成"}
+        print("\n[任务进度]\n" + "\n".join(
+            f"{index + 1}. [{labels[step['status']]}] {step['title']}" for index, step in enumerate(steps)), flush=True)
+
+    def run_turn(history, message, runner, stopped, budget, *, identifier, layer=1, authorization=None):
+        plan = TaskPlan(show_plan)
+        run_id = "cli_" + uuid.uuid4().hex
+        memory_enabled = memory.enabled()
+        core = memory.core_snapshot(project_id=project_id) if memory_enabled else ""
+        authorization = message.text if authorization is None else authorization
+        memory_tools = create_memory_tools(memory, authorization, project_id=project_id,
+            run_id=run_id, message_id=run_id, enabled=memory_enabled)
+        successful = False
+
+        def execute_child(mode, task, child_layer):
+            child_id = uuid.uuid4().hex
+            seed = completed_history(history) if mode == "fork" else [system_message]
+            output = []
+            status = "failed"
+            deadline = time.monotonic() + CHILD_TIMEOUT_SECONDS
+            try:
+                output = run_turn(seed, task, runner, lambda: stopped() or time.monotonic() >= deadline,
+                                  budget, identifier=child_id, layer=child_layer,
+                                  authorization=authorization)
+                answer = output[-1].text[:4000] if output and isinstance(output[-1], AIMessage) else ""
+                if not answer:
+                    return {"status": "failed", "child_session_id": child_id, "error": "子 Agent 未返回正文。"}
+                status = "complete"
+                return {"status": status, "child_session_id": child_id, "answer": answer,
+                        "sources": result_sources(output, answer)}
+            except RunCancelled:
+                status = "cancelled" if stopped() else "timeout"
+                return {"status": status, "child_session_id": child_id}
+            except Exception as error:
+                return {"status": status, "child_session_id": child_id, "error": str(error)}
+            finally:
+                write_text(directory / ".history" / "agents" / f"{child_id}.json",
+                    json.dumps({"id": child_id, "parent_id": identifier, "root_id": session_id,
+                                "mode": mode, "layer": child_layer, "status": status,
+                                "messages": messages_to_dict([*seed, task, *output])}, ensure_ascii=False))
+
+        delegates = delegation_tools(execute_child, layer=layer, budget=budget, parallelism=runner.max_calls,
+            should_stop=stopped, publish=lambda _, items: print("[子任务] " + " · ".join(
+                f"{item['task']} [{item['status']}]" for item in items), flush=True))
+        try:
+            with closing(InteractiveTools(env_file, stopped)) as interactive:
+                agent = create_agent_graph(model, [*tools, *interactive.tools(), *mcp.tools(stopped), plan.tool(), *memory_tools, *delegates],
+                    should_stop=stopped, model_calls=runner, wait_for_model_slot=layer > 1,
+                    prepare_messages=lambda values: interactive.prepare(
+                        prepare_messages(hide_previous_searches(values, {"search_memory"}), core)),
+                    process_tools=lambda values: externalize_tools(values, directory / ".tool-results"))
+                initial = [*history, message]
+                if layer == 1:
+                    output = stream_agent_reply(agent, initial, max_steps)
+                else:
+                    output = agent.invoke({"messages": initial}, {"recursion_limit": max_steps})["messages"][len(initial):]
+                successful = bool(output and isinstance(output[-1], AIMessage) and output[-1].text)
+                return output
+        finally:
+            plan.finish()
+            if memory_enabled:
+                memory.finish_run(run_id, successful=successful)
+
     print("LiteHarness Agent。输入 /help 查看命令。")
     print(environment, flush=True)
     logger.info("%s", environment)
@@ -291,6 +358,7 @@ def chat(
             return 0
         if command_name == "new":
             messages = [system_message]
+            session_id = uuid.uuid4().hex
             print("已开始新对话。")
             continue
 
@@ -304,8 +372,8 @@ def chat(
         if command_name == "context":
             history = hide_previous_searches(messages, {"search_memory"}, include_current=True)
             core = memory.core_snapshot(project_id=project_id)
-            estimate_tools = [*tools, TaskPlan().tool(), *create_memory_tools(memory, "", project_id=project_id),
-                              delegation_tool(model, tools, ModelCallRunner(parallelism))]
+            estimate_tools = [*tools, *mcp.tools(), TaskPlan().tool(), *create_memory_tools(memory, "", project_id=project_id),
+                              *delegation_tools()]
             print(json.dumps(usage_report(prepare_messages(history, core), estimate_tools), ensure_ascii=False, indent=2))
             continue
         if command_name == "compact":
@@ -325,33 +393,14 @@ def chat(
             continue
 
         user_message = HumanMessage(content=user_input)
-        def show_plan(steps):
-            labels = {"pending": "待处理", "running": "进行中", "done": "已完成", "failed": "未完成"}
-            print("\n[任务进度]\n" + "\n".join(f"{index + 1}. [{labels[step['status']]}] {step['title']}" for index, step in enumerate(steps)), flush=True)
-        plan = TaskPlan(show_plan)
-        run_id = "cli_" + uuid.uuid4().hex
-        memory_enabled = memory.enabled()
-        core = memory.core_snapshot(project_id=project_id) if memory_enabled else ""
-        memory_tools = create_memory_tools(memory, user_input, project_id=project_id,
-                                           run_id=run_id, message_id=run_id, enabled=memory_enabled)
-        memory_success = False
         try:
             with closing(ModelCallRunner(parallelism)) as runner:
                 stop = Event()
-                delegate = delegation_tool(model, tools, runner, max_steps=min(max_steps, 12),
-                    system_context=inject_project([], project, folders=folders),
-                    should_stop=stop.is_set,
-                    publish=lambda _, items: print("[子任务] " + " · ".join(
-                        f"{item['task']} [{item['status']}]" for item in items), flush=True))
-                agent = create_agent_graph(model, [*tools, plan.tool(), *memory_tools, delegate],
-                    prepare_messages=lambda values: prepare_messages(hide_previous_searches(values, {"search_memory"}), core),
-                    process_tools=lambda values: externalize_tools(values, directory / ".tool-results"))
                 try:
-                    new_messages = stream_agent_reply(agent, [*messages, user_message], max_steps)
+                    new_messages = run_turn(messages, user_message, runner, stop.is_set, DelegationBudget(), identifier=session_id)
                 except KeyboardInterrupt:
                     stop.set()
                     raise
-            memory_success = bool(new_messages and isinstance(new_messages[-1], AIMessage) and new_messages[-1].text)
         except GraphRecursionError:
             logger.warning("本轮达到执行步数上限 %s", max_steps)
             print(f"已达到本轮执行步数上限 {max_steps}，本轮停止，可继续输入新任务。", file=sys.stderr)
@@ -371,11 +420,6 @@ def chat(
         except KeyboardInterrupt:
             print()
             return 0
-        finally:
-            plan.finish()
-            if memory_enabled:
-                memory.finish_run(run_id, successful=memory_success)
-
         if not new_messages or not isinstance(new_messages[-1], AIMessage) or not new_messages[-1].text:
             print("模型未返回正文，请重试。", file=sys.stderr)
             continue

@@ -23,6 +23,8 @@ dependencies = [
     "pypdf==7.2.0",
     "python-docx==1.2.0",
     "python-dotenv>=1,<2",
+    "Pillow",
+    "pywin32; sys_platform == 'win32'",
     "PyYAML>=6,<7",
 ]
 
@@ -30,4 +32,4 @@ dependencies = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-liteharness = ["providers.yaml"]
+liteharness = ["providers.yaml", "tools/browser.mjs"]

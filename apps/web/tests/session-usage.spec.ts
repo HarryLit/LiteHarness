@@ -10,7 +10,7 @@ test("会话累计跨轮次保存，未知缓存计入分母，弹窗实时更�
   }
   await page.getByRole("button", { name: "上下文管理", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByText("请求明细", { exact: true }).click();
+  await dialog.locator("summary").filter({ hasText: /^请求明细/ }).click();
   const summary = dialog.getByLabel("会话累计用量", { exact: true });
   await expect(summary).toContainText("2 次");
   await expect(dialog.locator(".context-cache-summary")).toContainText("64.0%");
@@ -26,7 +26,7 @@ test("会话累计跨轮次保存，未知缓存计入分母，弹窗实时更�
   await page.unroute("**/api/threads/*/usage");
   await page.reload();
   await page.getByRole("button", { name: "上下文管理", exact: true }).click();
-  await dialog.getByText("请求明细", { exact: true }).click();
+  await dialog.locator("summary").filter({ hasText: /^请求明细/ }).click();
   await expect(summary).toContainText("2 次");
   await expect(dialog.locator(".context-cache-summary")).toContainText("64.0%");
 });

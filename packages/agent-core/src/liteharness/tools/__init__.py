@@ -7,6 +7,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from dotenv import dotenv_values
 from langchain_core.tools import BaseTool, tool
 
 from liteharness.config import load_bocha_api_key
@@ -16,6 +17,26 @@ from liteharness.tools.location import create_location_tool
 from liteharness.tools.web_search import create_web_search_tool
 from liteharness.tools.webpage import read_webpage
 from liteharness.tools.wsl import create_wsl_tool
+from liteharness.tools.browser import BrowserSession
+from liteharness.tools.desktop import DesktopSession
+
+
+class InteractiveTools:
+    def __init__(self, env_file, should_stop, *, local=True, vision=True):
+        settings = {**dotenv_values(env_file, encoding="utf-8-sig"), **os.environ}
+        self.browser = BrowserSession(should_stop) if local and settings.get("LITEHARNESS_BROWSER_ENABLED") == "1" else None
+        self.desktop = DesktopSession(should_stop) if (local and vision and os.name == "nt"
+            and settings.get("LITEHARNESS_DESKTOP_ENABLED") == "1") else None
+
+    def tools(self):
+        return [*(self.browser.tools() if self.browser else []), *(self.desktop.tools() if self.desktop else [])]
+
+    def prepare(self, messages):
+        return self.desktop.add_observation(messages) if self.desktop else messages
+
+    def close(self):
+        if self.browser:
+            self.browser.close()
 
 
 @tool

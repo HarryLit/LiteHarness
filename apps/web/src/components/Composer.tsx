@@ -61,6 +61,7 @@ export const Composer = forwardRef<
     online: boolean;
     onChange: (patch: Partial<Draft>) => void;
     onSend: () => void;
+    onExecuteCommand: (text: string) => void;
     onStop: () => void;
     onImage: (src: string) => void;
     onError: (text: string) => void;
@@ -88,6 +89,7 @@ export const Composer = forwardRef<
     online,
     onChange,
     onSend,
+    onExecuteCommand,
     onStop,
     onImage,
     onError,
@@ -106,18 +108,20 @@ export const Composer = forwardRef<
   const [dragging, setDragging] = useState(false);
   const [oversized, setOversized] = useState<File[]>([]);
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const [commandIndex, setCommandIndex] = useState(-1);
+  const [commandIndex, setCommandIndex] = useState(0);
   const [focused, setFocused] = useState(false);
+  useEffect(() => { setCommandIndex(0); }, [commands]);
   const prefix = /^\/([a-zA-Z0-9-]*)$/.exec(draft.text)?.[1];
   const matches = prefix !== undefined && focused && !busy && !disabled && online && dismissed !== draft.text
     ? commands.filter((command) => command.name.startsWith(prefix)) : [];
-  const selectedCommand = matches[commandIndex];
+  const activeIndex = commandIndex < matches.length ? commandIndex : 0;
+  const selectedCommand = matches[activeIndex];
 
   function complete(command: SlashCommand) {
     const text = command.usage;
     onChange({ text });
     setDismissed(text);
-    setCommandIndex(-1);
+    setCommandIndex(0);
     textarea.current?.focus();
     if (text.includes(" ")) requestAnimationFrame(() => {
       const start = text.indexOf("…");
@@ -132,7 +136,7 @@ export const Composer = forwardRef<
     : "模型服务连接中";
   useEffect(() => {
     const input = textarea.current;
-    if (!input) return;
+    if (!input || CSS.supports("field-sizing", "content")) return;
     input.style.height = "0px";
     input.style.height = `${Math.min(190, Math.max(58, input.scrollHeight))}px`;
   }, [draft.text]);
@@ -162,7 +166,7 @@ export const Composer = forwardRef<
       <ScrollToLatest viewport={scrollViewport} body={scrollBody} enabled={hasMessages} hasNewer={hasNewer} onJump={onJump} />
       {matches.length > 0 && <ul className="slash-suggestions" id="slash-suggestions" role="listbox" aria-label="斜杠命令">
         {matches.map((command, index) => <li key={command.name} id={`slash-command-${command.name}`} role="option"
-          aria-selected={index === commandIndex} onPointerDown={(event) => event.preventDefault()} onClick={() => complete(command)}>
+          aria-selected={index === activeIndex} onPointerDown={(event) => event.preventDefault()} onClick={() => complete(command)}>
           <strong>/{command.name}</strong><span>{command.description}</span>
         </li>)}
       </ul>}
@@ -243,25 +247,32 @@ export const Composer = forwardRef<
           }
           disabled={disabled}
           onFocus={() => setFocused(true)}
-          onBlur={() => { setFocused(false); setCommandIndex(-1); }}
-          onChange={(event) => { setDismissed(null); setCommandIndex(-1); onChange({ text: event.target.value }); }}
+          onBlur={() => { setFocused(false); setCommandIndex(0); }}
+          onChange={(event) => {
+            setFocused(document.activeElement === event.currentTarget);
+            setDismissed(null);
+            setCommandIndex(0);
+            onChange({ text: event.target.value });
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (matches.length) {
               if (event.key === "Escape") {
-                event.preventDefault(); setDismissed(draft.text); setCommandIndex(-1); return;
+                event.preventDefault(); setDismissed(draft.text); setCommandIndex(0); return;
               }
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
                 const direction = event.key === "ArrowDown" ? 1 : -1;
-                const next = commandIndex < 0 ? (direction > 0 ? 0 : matches.length - 1)
-                  : (commandIndex + direction + matches.length) % matches.length;
+                const next = (activeIndex + direction + matches.length) % matches.length;
                 setCommandIndex(next);
                 document.getElementById(`slash-command-${matches[next].name}`)?.scrollIntoView({ block: "nearest" });
                 return;
               }
               if (selectedCommand && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.ctrlKey))) {
-                event.preventDefault(); complete(selectedCommand); return;
+                event.preventDefault();
+                if (event.key === "Enter" && selectedCommand.usage.trim() === `/${selectedCommand.name}`) onExecuteCommand(`/${selectedCommand.name}`);
+                else complete(selectedCommand);
+                return;
               }
             }
             if (

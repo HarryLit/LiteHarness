@@ -18,6 +18,8 @@ import ReactMarkdown from "react-markdown";
 import type { LibrarySource } from "./LibrarySources";
 import remarkGfm from "remark-gfm";
 import type { Message, RunTiming } from "../api";
+import { api } from "../api";
+import Modal from "./Modal";
 import TaskProgress from "./TaskProgress";
 
 const toolDisplayNames = new Map([
@@ -26,7 +28,19 @@ const toolDisplayNames = new Map([
   ["read_webpage", "阅读网页"],
   ["read_skill", "读取 Skill"],
   ["update_task_plan", "更新任务进度"],
-  ["delegate_task", "委派资料助手"],
+  ["delegate_task", "委派子任务"],
+  ["spawn_agent", "启动子 Agent"],
+  ["fork_agent", "从历史启动子 Agent"],
+  ["browser_open", "打开浏览器页面"],
+  ["browser_observe", "观察浏览器页面"],
+  ["browser_click", "点击网页元素"],
+  ["browser_fill", "填写网页输入"],
+  ["browser_scroll", "滚动网页"],
+  ["desktop_observe", "观察桌面窗口"],
+  ["desktop_click", "点击窗口"],
+  ["desktop_hotkey", "按下快捷键"],
+  ["desktop_scroll", "滚动窗口"],
+  ["desktop_type_text", "输入文字"],
   ["save_memory", "保存记忆"],
   ["propose_memory", "提交记忆候选"],
   ["queue_memory", "提交记忆候选"],
@@ -277,6 +291,34 @@ export function ReplyMessages({ messages, active, run, ...viewProps }: Omit<Mess
   </>;
 }
 
+function ChildTranscript({ session, onClose, onNotice, onImage }: {
+  session: string; onClose: () => void;
+  onNotice: MessageViewProps["onNotice"]; onImage: MessageViewProps["onImage"];
+}) {
+  const [page, setPage] = useState<{ messages: Message[]; next_before?: number | null }>();
+  const [error, setError] = useState("");
+  const [request, setRequest] = useState<{ before?: number }>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = request.before ? `?before=${request.before}` : "";
+    void api<NonNullable<typeof page>>(`/api/threads/${encodeURIComponent(session)}/messages${query}`,
+      { signal: controller.signal }).then((result) => setPage(result)).catch(() => {
+        if (!controller.signal.aborted) setError("无法加载子会话记录。");
+    });
+    return () => controller.abort();
+  }, [session, request]);
+  return <Modal title="子会话记录" onClose={onClose}>
+    <div className="compact-summary">
+      {error && <p role="alert">{error}</p>}
+      {!page && !error && <p role="status">正在加载…</p>}
+      {page?.next_before && <button type="button" className="secondary-button"
+        onClick={() => setRequest({ before: page.next_before ?? undefined })}>查看更早记录</button>}
+      {page?.messages.map((message) => <MessageView key={message.id} message={message} onNotice={onNotice} onImage={onImage} />)}
+      {request.before && <button type="button" className="secondary-button" onClick={() => setRequest({})}>回到最新</button>}
+    </div>
+  </Modal>;
+}
+
 export default function MessageView({
   message,
   thinkingHistory,
@@ -286,6 +328,7 @@ export default function MessageView({
   sources,
   onSource,
 }: MessageViewProps) {
+  const [childSession, setChildSession] = useState<string | null>(null);
   if (message.role === "tool") {
     const toolName = message.name ?? "工具";
     const displayName = toolDisplayNames.get(toolName) ?? toolName;
@@ -299,8 +342,8 @@ export default function MessageView({
       result && typeof result === "object"
         ? (result as Record<string, unknown>)
         : null;
-    const delegated = toolName === "delegate_task" && Array.isArray(outcome?.tasks)
-      ? outcome.tasks as { task_id: string; task: string; status: string; answer?: string; error?: string }[] : [];
+    const delegated = ["delegate_task", "spawn_agent", "fork_agent"].includes(toolName) && Array.isArray(outcome?.tasks)
+      ? outcome.tasks as { task_id: string; task: string; status: string; answer?: string; error?: string; child_session_id?: string }[] : [];
     const unsettled = delegated.filter((task) => ["failed", "timeout", "cancelled"].includes(task.status)).length;
     const failed =
       message.status === "error" || (delegated.length > 0 && unsettled === delegated.length) ||
@@ -366,8 +409,11 @@ export default function MessageView({
               <span>{({ pending: "等待中", running: "执行中", complete: "已完成", failed: "执行失败", timeout: "已超时", cancelled: "已取消" } as Record<string, string>)[task.status]}</span>
               {task.answer && <MarkdownView content={task.answer} onNotice={onNotice} sources={sources} onSource={onSource} />}
               {task.error && <p>{task.error}</p>}
+              {task.child_session_id && <button type="button" className="secondary-button"
+                onClick={() => setChildSession(task.child_session_id ?? null)}>查看子会话</button>}
             </li>)}
           </ul> : <pre>{text || "等待执行结果…"}</pre>}
+          {childSession && <ChildTranscript session={childSession} onClose={() => setChildSession(null)} onNotice={onNotice} onImage={onImage} />}
         </div>
       </details>
     );

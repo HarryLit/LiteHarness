@@ -31,21 +31,41 @@ class BrowserTestModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         if "请压缩下列历史资料" in messages[0].text:
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="用户正在验证上下文管理。已完成前两轮对话，保留原始记录，继续当前任务。"))])
-        if "你是只读资料助手" in messages[0].text:
-            time.sleep(0.18)
-            if isinstance(messages[-1], ToolMessage):
-                row = json.loads(messages[-1].text)[0]
-                answer = AIMessage(content=f"找到部署说明。 [资料](#source-{row['id']})")
-            else:
-                assert self.bound_tools == {"list_directory", "read_file", "search_text", "search_library"}
-                answer = AIMessage(content="", tool_calls=[{
-                    "name": "search_library", "args": {"query": "部署口令"}, "id": "child-library",
-                }])
-            return ChatResult(generations=[ChatGeneration(message=answer)])
         raise AssertionError("浏览器测试必须使用流式模型调用")
 
     def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
         user = next(message for message in reversed(messages) if isinstance(message, HumanMessage))
+        if user.text == "查找部署说明":
+            assert {"write_file", "run_command", "read_skill", "search_library", "spawn_agent", "fork_agent"} <= self.bound_tools
+            assert not any(message.text == "委派资料助手验证" for message in messages)
+            if isinstance(messages[-1], ToolMessage):
+                row = json.loads(messages[-1].text)[0]
+                yield ChatGenerationChunk(message=AIMessageChunk(content=f"找到部署说明。 [资料](#source-{row['id']})"))
+            else:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "search_library", "args": '{"query":"部署口令"}', "id": "child-library", "index": 0,
+                }]))
+            return
+        nested = {"开始验证嵌套": ("fork_agent", "验证分支历史"), "验证分支历史": ("spawn_agent", "验证第三层"),
+                  "验证第三层": ("spawn_agent", "禁止执行第四层")}
+        if user.text in nested:
+            completed = any(message.text == "用于 Fork 的已完成历史" for message in messages)
+            assert completed == (user.text != "验证第三层")
+            if user.text == "验证分支历史":
+                assert not any(message.text == "开始验证嵌套" for message in messages)
+            if isinstance(messages[-1], ToolMessage):
+                if user.text == "验证第三层":
+                    assert "最多三层" in messages[-1].text
+                    output = "已拒绝创建第四层"
+                else:
+                    output = json.loads(messages[-1].text)["tasks"][0]["answer"]
+                yield ChatGenerationChunk(message=AIMessageChunk(content=output))
+            else:
+                name, task = nested[user.text]
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": name, "args": json.dumps({"task": task}), "id": name + user.text, "index": 0,
+                }]))
+            return
         if user.text == "委派资料助手验证":
             if isinstance(messages[-1], ToolMessage):
                 result = json.loads(messages[-1].text)["tasks"][0]

@@ -64,7 +64,7 @@ test("提供商、模型与原生思考档位联动，选择会用于请求并�
     page.getByText("支持图片粘贴与拖拽", { exact: true }),
   ).toHaveCount(0);
   await expect(modelButton.locator(".composer-model-thinking")).toHaveText(
-    "HIGH (默认)",
+    "HIGH",
   );
   await openPicker(page);
   await selected(page, "提供商", "DeepSeek");
@@ -133,7 +133,7 @@ test("提供商、模型与原生思考档位联动，选择会用于请求并�
   await expectThinking(page, "HIGH");
   await page.getByRole("button", { name: "应用", exact: true }).click();
   await expect(modelButton.locator(".composer-model-name")).toHaveText(
-    "gpt-6.2-sol",
+    "GPT-6.2 Sol",
   );
   await expect(modelButton.locator(".composer-model-thinking")).toHaveText(
     "HIGH",
@@ -146,7 +146,7 @@ test("提供商、模型与原生思考档位联动，选择会用于请求并�
   await expect(page.getByRole("button", { name: "停止任务" })).toHaveCount(0);
   await page.reload();
   await expect(modelButton).toHaveAccessibleDescription(
-    "当前模型 gpt-6.2-sol，推理设置 HIGH",
+    "当前模型 GPT-6.2 Sol，推理设置 HIGH",
   );
   await openPicker(page);
   await selected(page, "提供商", "OpenAI");
@@ -200,7 +200,7 @@ test("千问模型的档位与预算分别展示，非思考模型不提供档�
   await expect(page.getByRole("slider")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "切换模型" })).toBeFocused();
-  await expect(page.locator(".composer-model")).toContainText("deepseek-flash");
+  await expect(page.locator(".composer-model")).toContainText("DeepSeek Flash");
 });
 
 test("未配置密钥的提供商可以浏览，应用按钮提示并禁用", async ({ page }) => {
@@ -243,6 +243,7 @@ test("运行中切换模型只影响下一次发送", async ({ page }) => {
 
 test("文字模型遇到图片时保留草稿并提示更换模型", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "添加图片", exact: true })).toBeEnabled();
   await page.locator("input[type=file]").setInputFiles({
     name: "image.png",
     mimeType: "image/png",

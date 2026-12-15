@@ -15,6 +15,17 @@ export const MAX_IMAGES = 10;
 type Running = { id: string | null; stopping: boolean };
 export type HistoryIndexItem = { id: string; preview: string; image_count: number; reply_preview?: string; created_at?: string | null };
 const emptyDraft: Draft = { text: "", files: [] };
+const threadParameter = "thread";
+function threadFromUrl() {
+  const params = new URL(window.location.href).searchParams;
+  return params.has(threadParameter) ? params.get(threadParameter) || null : undefined;
+}
+function writeThreadUrl(id: string | null, replace = false) {
+  const url = new URL(window.location.href);
+  url.searchParams.set(threadParameter, id ?? "");
+  if (url.href === window.location.href) return;
+  window.history[replace ? "replaceState" : "pushState"](null, "", url);
+}
 export const isActive = (thread?: Thread) =>
   ["running", "stopping"].includes(thread?.status ?? "");
 
@@ -219,7 +230,7 @@ export function useChat() {
     } finally { setOlderLoading(false); }
   }
 
-  async function selectThread(id: string | null) {
+  async function selectThread(id: string | null, navigation: "push" | "replace" | "none" = "push") {
     ++windowRequest.current;
     if (selectedRef.current !== id) setHistoryIndex([]);
     contextRequest.current += 1;
@@ -230,6 +241,7 @@ export function useChat() {
     }
     selectedRef.current = id;
     setSelected(id);
+    if (navigation !== "none") writeThreadUrl(id, navigation === "replace");
     setError("");
     setUnread((previous) => previous.filter((item) => item !== id));
     try {
@@ -238,7 +250,7 @@ export function useChat() {
     } catch {
       /* 会话仍可在当前页面切换。 */
     }
-    if (!id) return;
+    if (!id) { setHistoryLoading(null); return; }
     setHistoryLoading(id);
     try {
       await loadHistory(id);
@@ -269,11 +281,10 @@ export function useChat() {
       setModel(health.model);
       setCatalog(models);
       setConnected(true);
-      let saved = selectedRef.current;
-      try {
-        saved ??= localStorage.getItem("liteharness.thread");
-      } catch {
-        /* 使用页面内选中的会话。 */
+      let saved = threadFromUrl();
+      if (saved === undefined) {
+        saved = selectedRef.current;
+        try { saved ??= localStorage.getItem("liteharness.thread"); } catch { /* 使用页面内选中的会话。 */ }
       }
       if (saved && items.some((thread) => thread.id === saved)) {
         const restored = items.find((thread) => thread.id === saved)!;
@@ -281,7 +292,10 @@ export function useChat() {
           projectRef.current = restored.project_id ?? "default"; setProjectFilter(projectRef.current);
           try { localStorage.setItem("liteharness.project", projectRef.current); } catch {}
         }
-        await selectThread(saved);
+        await selectThread(saved, "replace");
+      } else {
+        await selectThread(null, "replace");
+        if (saved) setError("该对话不存在或已被删除。");
       }
     } catch {
       setConnected(false);
@@ -297,6 +311,21 @@ export function useChat() {
       for (const controller of requests.current.values()) controller.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!connected || loading) return;
+    const restoreFromUrl = () => {
+      const id = threadFromUrl() ?? null;
+      if (id && !threads.some((thread) => thread.id === id)) {
+        void selectThread(null, "replace");
+        setError("该对话不存在或已被删除。");
+      } else if (id !== selectedRef.current) {
+        void selectThread(id, "none");
+      }
+    };
+    window.addEventListener("popstate", restoreFromUrl);
+    return () => window.removeEventListener("popstate", restoreFromUrl);
+  }, [connected, loading, threads]);
 
   useEffect(() => {
     if (!threads.some(isActive)) return;
@@ -432,6 +461,7 @@ export function useChat() {
         if (selectedRef.current === null && newDraftKey() === originalKey) {
           selectedRef.current = id;
           setSelected(id);
+          writeThreadUrl(id);
           try {
             localStorage.setItem("liteharness.thread", id);
           } catch {}

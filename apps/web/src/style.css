@@ -1207,6 +1207,8 @@ button {
 .composer textarea {
   font-size: 14px;
   min-height: 58px;
+  max-height: 190px;
+  field-sizing: content;
   overflow-y: auto;
   resize: none;
 }
@@ -2420,12 +2422,13 @@ summary::-webkit-details-marker {
 .session-usage-summary dd { margin: 0; color: #35435a; text-align:right; }
 
 .compact-record { display: flex; align-items: center; gap: 12px; margin: 24px 0; }
-.compact-progress { justify-content: center; margin-inline: 0; }
+.compact-progress { cursor: default; }
 .compact-record::before, .compact-record::after { content: ""; height: 1px; background: #e3e7ed; flex: 1; }
 .compact-record-button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 20px; background: #f0f3f7; color: #778294; font-size: 14px; white-space: nowrap; transition: background .15s, color .15s; }
-.compact-record-button:hover { background: #e7ecf3; color: #35435b; }
+button.compact-record-button:hover { background: #e7ecf3; color: #35435b; }
 .compact-record-time { display: block; color: #8993a2; font-size: 12px; margin-bottom: 18px; }
-.compact-summary { max-height: 65vh; overflow: auto; overflow-wrap: anywhere; padding-right: 8px; }
+.compact-summary { max-height: 65vh; overflow: auto; overflow-wrap: anywhere; padding-right: 8px; line-height: 1.7; }
+.compact-summary li + li { margin-top: 4px; }
 
 .modal:has(.compact-summary) { width: min(720px, calc(100vw - 36px)); }
 .modal.compact-summary-dialog { width: min(980px, calc(100vw - 36px)); }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { ContextUsage, ModelChoice, Message } from "../api";
+import type { ContextUsage, ModelChoice, Message, SessionUsage } from "../api";
 import { formatTokens } from "../formatTokens";
 import ContextDetails from "./ContextDetails";
 
@@ -20,6 +20,26 @@ export default function ContextPanel({ threadId, choice, usage, busy, onUpdated,
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [liveUsage, setLiveUsage] = useState<{ threadId: string; data: SessionUsage }>();
+  useEffect(() => {
+    if (!threadId) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      if (!threadId) return;
+      try {
+        const data = await api<SessionUsage>(`/api/threads/${encodeURIComponent(threadId)}/usage`,
+          { signal: controller.signal });
+        if (!controller.signal.aborted) setLiveUsage({ threadId, data });
+      } catch {
+        // Keep the last snapshot during a transient connection failure.
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(poll, 1500);
+      }
+    }
+    timer = window.setTimeout(poll, 1500);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [threadId]);
   useEffect(() => {
     if (usage && !editing) {
       setWindowSize(usage.context_window?.toString() ?? "");
@@ -40,7 +60,7 @@ export default function ContextPanel({ threadId, choice, usage, busy, onUpdated,
     if (value <= Number(reserve)) setReserve(String(value - 4096));
   }
   const tokens = (value: number | null) => value === null ? "未返回" : `${formatTokens(value)} tok`;
-  const session = usage?.session_usage;
+  const session = liveUsage?.threadId === threadId ? liveUsage.data : usage?.session_usage;
   const average = (total: number, unknown: number) => {
     const count = (session?.request_count ?? 0) - unknown;
     return count > 0 ? tokens(total / count) : "暂无数据";
@@ -102,7 +122,7 @@ export default function ContextPanel({ threadId, choice, usage, busy, onUpdated,
       })}>应用此摘要</button></div>}
     </section>
     <div className="context-cache-summary"><span>当前会话 · 缓存命中率</span>
-      <strong>{`${((usage?.session_usage?.cache_hit_rate ?? 0) * 100).toFixed(1)}%`}</strong></div>
+      <strong>{`${((session?.cache_hit_rate ?? 0) * 100).toFixed(1)}%`}</strong></div>
     <ContextDetails title="请求明细" meta={`${session?.request_count ?? 0} 次`}>
       <dl className="request-usage-summary" aria-label="会话累计用量">
         <dt>API 请求</dt><dd>{session?.request_count ?? 0} 次{session?.pending_requests ? ` · ${session.pending_requests} 次处理中` : ""}</dd>

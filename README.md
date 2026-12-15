@@ -5,7 +5,7 @@ LiteHarness 是一个面向个人的轻量级 AI Agent 框架，可以用来聊�
 ## 主要功能
 
 - **对话与项目**：提供 Web 和 CLI 入口，支持用斜杠命令操作对话。Web 支持图片输入、流式回复和按项目管理会话与工作目录。
-- **工具与任务**：支持联网搜索、网页阅读、读写文件和执行命令。复杂任务可以显示进度、委派只读资料助手，也可通过 Skills 和 MCP 扩展能力。
+- **工具与任务**：支持联网搜索、网页阅读、读写文件和执行命令。复杂任务可委派给使用同一套工具的子 Agent，支持 Skills 和 MCP，可选启用浏览器与 Windows 桌面操作。
 - **资料库**：上传文档后，Agent 可按项目范围检索原文片段并给出引用。配置向量服务后支持关键词与语义混合检索。
 - **上下文与记忆**：支持查看 Token 用量、压缩会话上下文，以及按全局或项目管理长期记忆。
 
@@ -29,7 +29,7 @@ LiteHarness 是一个面向个人的轻量级 AI Agent 框架，可以用来聊�
 ```powershell
 if (-not (Test-Path .venv)) { python -m venv .venv }
 .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt -r requirements.txt
-npm.cmd ci
+npm ci
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
@@ -44,7 +44,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 .\.venv\Scripts\python.exe -m uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
 
 # 终端二
-npm.cmd run dev:web
+npm run dev:web
 ```
 
 启动后打开 [Web 开发页面](http://127.0.0.1:5173)。
@@ -69,3 +69,8 @@ npm.cmd run dev:web
 | `/exit`     | CLI      | 退出命令行                         |
 
 CLI 和 Web 都支持 `commands/` 目录下的自定义 Markdown 命令。格式见[斜杠命令技术文档](docs/阶段10-11技术实现.md#自定义-markdown-命令)。
+
+## 可选的本机操作
+
+- 在 `.env` 设置 `LITEHARNESS_BROWSER_ENABLED=1`，重启后端或重新启动 CLI。完成 `npm ci` 后，Windows 使用本机 Microsoft Edge。其他系统可执行 `npx playwright install chromium`。每次运行使用独立浏览器会话。
+- Windows 上设置 `LITEHARNESS_DESKTOP_ENABLED=1` 后，可使用支持图片输入的模型操作前台窗口。派发任务后把目标应用切到前台，将鼠标移到屏幕左上角可阻止下一次桌面操作。截图会作为模型输入发送。

@@ -26,7 +26,7 @@ from liteharness.memory import create_memory_tools
 from liteharness.memory_service import MemoryService
 from liteharness.knowledge.library import DocumentLibrary
 from liteharness.embedding import EmbeddingConfig
-from liteharness.knowledge.tool import delegated_library_tool, library_search_tool
+from liteharness.knowledge.tool import library_search_tool
 from liteharness.projects import DEFAULT_PROJECT_ID
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report, request_usage
 from liteharness.context_limits import context_steps, output_steps
@@ -37,13 +37,13 @@ from liteharness.messages import thinking_text
 from liteharness.model_calls import ModelCallRunner
 from liteharness.model import create_model, create_model_from_settings
 from liteharness.prompts import create_system_message
-from liteharness.tools import get_tools
+from liteharness.tools import InteractiveTools, get_tools
 from liteharness.tools.filesystem import create_file_tools
 from liteharness.tools.command import create_command_tool
 from liteharness.tools.location import create_location_tool
 from liteharness.skills import SkillCatalog
 from liteharness.progress import TaskPlan
-from liteharness.subagents import delegation_tool
+from liteharness.subagents import CHILD_TIMEOUT_SECONDS, DelegationBudget, completed_history, delegation_tools, result_sources
 from liteharness.mcp_client import MCPRegistry
 
 
@@ -93,19 +93,33 @@ class Run:
     started_monotonic: float = field(default_factory=time.monotonic)
     client_ip: str | None = field(default=None, repr=False)
     local_client: bool = False
+    parent: "Run | None" = field(default=None, repr=False)
+    layer: int = 1
+    root_thread_id: str | None = None
+    root_run_id: str | None = None
+    authorization_text: str = field(default="", repr=False)
+    budget: DelegationBudget = field(default_factory=DelegationBudget)
+    result: dict = field(default_factory=dict)
+
+    def stopped(self):
+        return self.stop.is_set() or self.timed_out() or (self.parent is not None and self.parent.stopped())
+
+    def timed_out(self):
+        return self.parent is not None and time.monotonic() >= self.started_monotonic + CHILD_TIMEOUT_SECONDS
 
     def emit(self, kind: str, **data) -> None:
-        self.events.put({"type": kind, **data})
+        if self.parent is None:
+            self.events.put({"type": kind, **data})
 
 
 class StopCallback(BaseCallbackHandler):
     raise_error = True
 
-    def __init__(self, stop: threading.Event) -> None:
-        self.stop = stop
+    def __init__(self, stopped) -> None:
+        self.stopped = stopped
 
     def on_llm_new_token(self, token: str, **kwargs) -> None:
-        if self.stop.is_set():
+        if self.stopped():
             raise RunCancelled()
 
 
@@ -174,20 +188,23 @@ class AgentRuntime:
             thread = self.store.get(thread_id)
             if thread is None:
                 return "missing"
-            if thread["active_run_id"] or thread_id in self.maintenance:
+            targets = [thread_id, *self.store.descendants(thread_id)]
+            if any(self.store.get(target)["active_run_id"] or target in self.maintenance for target in targets):
                 return "busy"
-            self.maintenance.add(thread_id)
+            self.maintenance.update(targets)
         try:
-            self.checkpointer.delete_thread(thread_id)
-            self.archive.delete_thread(thread_id)
-            self.usage_ledger.delete(thread_id)
-            self.store.delete(thread_id)
+            for target in reversed(targets):
+                self.checkpointer.delete_thread(target)
+                self.archive.delete_thread(target)
+                self.usage_ledger.delete(target)
+                self.store.delete(target)
             with self.lock:
-                self.previews.pop(thread_id, None)
+                for target in targets:
+                    self.previews.pop(target, None)
             return "deleted"
         finally:
             with self.lock:
-                self.maintenance.discard(thread_id)
+                self.maintenance.difference_update(targets)
 
     def archive_messages(self, thread_id: str, messages: list[BaseMessage], *, overwrite=False) -> None:
         calls = {
@@ -278,7 +295,7 @@ class AgentRuntime:
         folders = self.thread_folders(thread_id, project_id)
         tools = [*self.scoped_tools(folders), *self.mcp.tools(), TaskPlan().tool(), *create_memory_tools(self.memory, "", project_id=project_id)]
         tools.extend([library_search_tool(self.library, project_id=project_id, projects=self.store.projects),
-                      delegation_tool(self.model, tools, self.model_calls)])
+                      *delegation_tools()])
         core = self.memory.core_snapshot(project_id=project_id)
         messages = hide_previous_searches(messages, {"search_library", "search_memory"}, include_current=True)
         result = usage_report(self.prepare_context(messages, project_id, folders, core), tools, **settings)
@@ -307,6 +324,7 @@ class AgentRuntime:
 
     def build_summary(self, thread_id, choice, snapshot):
         model = self.selected_model(choice)
+        root = self.store.get(thread_id)["root_thread_id"]
         messages = snapshot.values.get("messages", [])
         # 待执行节点来自已中断的检查点，只在应用摘要时保存修复记录。
         repairs = self.interruption_messages(
@@ -316,7 +334,10 @@ class AgentRuntime:
         window = settings["context_window"]
         chunk_chars = min(24000, max(1000, (window - settings["output_reserve"] - 2000) if window else 24000))
         summary, tail = summarize_messages([*messages, *repairs], lambda values: self.model_calls.invoke(
-            lambda: self.usage_ledger.invoke(lambda: model.invoke(values), thread_id=thread_id, purpose="summary", provider=choice.provider, model=choice.model, inputs=[m.model_dump(mode="json") for m in values]), lambda: False), chunk_chars=chunk_chars)
+            lambda: self.usage_ledger.invoke(lambda: model.invoke(values), thread_id=root or thread_id,
+                child_thread_id=thread_id if root else None, purpose="summary", provider=choice.provider,
+                model=choice.model, inputs=[m.model_dump(mode="json") for m in values]),
+            lambda: False), chunk_chars=chunk_chars)
         return {"token": uuid.uuid4().hex, "checkpoint": snapshot.config,
                 "summary": summary, "tail": tail, "repairs": repairs}
 
@@ -346,7 +367,7 @@ class AgentRuntime:
     def commit_summary(self, thread_id, snapshot, preview):
         messages = snapshot.values.get("messages", [])
         summary = preview["summary"]
-        self.archive_messages(thread_id, [*messages, *preview["repairs"]])
+        self.archive_messages(thread_id, [*messages, *preview.get("repairs", [])])
         summary.response_metadata["compact_record"] = {"id": f"compact-{preview['token']}", "created_at": now()}
         self.history_graph.update_state(self.config(thread_id), {"messages": [
             RemoveMessage(id=REMOVE_ALL_MESSAGES), self.system_message, summary, *preview["tail"]]}, as_node="model")
@@ -364,14 +385,24 @@ class AgentRuntime:
 
     def start(self, thread_id: str, message: HumanMessage, *, choice: ModelChoice | None = None,
               started_at: str | None = None, started_monotonic: float | None = None,
-              client_ip: str | None = None, local_client: bool = False) -> Run | None:
+              client_ip: str | None = None, local_client: bool = False, parent: Run | None = None) -> Run | None:
         selected = choice or self.registry.default
-        run = Run(thread_id, self.selected_model(selected), selected, client_ip=client_ip, local_client=local_client)
+        run = Run(thread_id, parent.model if parent else self.selected_model(selected), selected,
+                  client_ip=client_ip, local_client=local_client, parent=parent)
+        if parent:
+            run.budget = parent.budget
+            run.root_run_id = parent.root_run_id or parent.id
+        run.authorization_text = parent.authorization_text if parent else message.text
         if started_monotonic is not None:
             run.started_monotonic = started_monotonic
         message.id = message.id or uuid.uuid4().hex
         title = message.text.strip() or "图片对话"
         with self.lock:
+            thread = self.store.get(thread_id)
+            if thread is None or (parent and parent.stopped()):
+                return None
+            run.layer = thread["agent_layer"]
+            run.root_thread_id = thread["root_thread_id"]
             run.folders = self.thread_folders(thread_id)
             if thread_id in self.maintenance or not self.store.reserve(thread_id, run.id, title, message.id, started_at, folders=run.folders):
                 return None
@@ -388,6 +419,25 @@ class AgentRuntime:
                 self.runs.pop(run.id, None)
             raise
         return run
+
+    def execute_child(self, parent, mode, message, history):
+        if parent.stopped():
+            return {"status": "cancelled"}
+        thread = self.store.create_child(parent.thread_id, mode, parent.folders)
+        identifier = thread["id"]
+        try:
+            if mode == "fork" and (seed := completed_history(history)):
+                self.history_graph.update_state(self.config(identifier), {"messages": seed}, as_node="model")
+                self.archive_messages(identifier, seed)
+        except Exception:
+            self.delete_thread(identifier)
+            raise
+        child = self.start(identifier, message, choice=parent.choice, parent=parent,
+                           client_ip=parent.client_ip, local_client=parent.local_client)
+        if child is None:
+            return {"status": "cancelled", "child_session_id": identifier}
+        child.worker.join()
+        return {**child.result, "child_session_id": identifier}
 
     def cancel(self, run_id: str) -> bool:
         with self.lock:
@@ -424,15 +474,17 @@ class AgentRuntime:
         def prepare(messages):
             messages = hide_previous_searches(messages, {"search_library", "search_memory"})
             values = self.prepare_context(messages, run.project_id, run.folders, core)
-            return self.attachments.resolve(values)
+            return interactive.prepare(self.attachments.resolve(values))
 
         def publish_plan(steps):
             self.store.set_plan(run.id, steps)
             run.emit("progress", run_id=run.id, thread_id=run.thread_id, run=self.store.run(run.id))
 
         def record_call(call, values, purpose="chat"):
-            return self.usage_ledger.invoke(call, thread_id=run.thread_id, run_id=run.id,
-                purpose=purpose, provider=run.choice.provider, model=run.choice.model,
+            return self.usage_ledger.invoke(call, thread_id=run.root_thread_id or run.thread_id, run_id=run.id,
+                child_thread_id=run.thread_id if run.root_thread_id else None,
+                root_run_id=run.root_run_id,
+                purpose="delegation" if run.root_thread_id else purpose, provider=run.choice.provider, model=run.choice.model,
                 inputs=[m.model_dump(mode="json") for m in values])
 
         def publish_delegation(call_id, items):
@@ -444,47 +496,54 @@ class AgentRuntime:
             # 完整结果进历史归档，执行上下文只保留预览与文件位置。
             for completed in messages:
                 completed.id = completed.id or uuid.uuid4().hex
-                self.archive.append(run.thread_id, [serialize_message(completed, calls)])
+                rendered = serialize_message(completed, calls)
+                self.archive.append(run.thread_id, [rendered])
+                if completed.name in {"delegate_task", "spawn_agent", "fork_agent"}:
+                    delegated_results[completed.tool_call_id] = rendered
             return externalize_tools(messages, Path(run.folders[0]) / ".tool-results")
 
         config = self.config(run.thread_id)
-        config["callbacks"] = [StopCallback(run.stop)]
+        config["callbacks"] = [StopCallback(run.stopped)]
         status, terminal = "complete", "done"
         model_index = 0
         calls = {}
+        delegated_results = {}
         graph = None
+        interactive = None
         run.emit("start", run_id=run.id, thread_id=run.thread_id, project_id=run.project_id,
                  run=self.store.run(run.id),
                  selection={"provider": run.choice.provider, "model": run.choice.model, "thinking": run.choice.thinking})
         try:
             self.archive_messages(run.thread_id, [message])
-            if run.stop.is_set():
+            if run.stopped():
                 raise RunCancelled()
             core = self.memory.core_snapshot(project_id=run.project_id)
+            interactive = InteractiveTools(self.root / ".env", run.stopped, local=run.local_client,
+                vision=self.registry.model_definition(run.choice).get("vision") is not False)
             tools = [*self.scoped_tools(run.folders, client_ip=run.client_ip, local_client=run.local_client),
-                *self.mcp.tools(run.stop.is_set), plan.tool(), *create_memory_tools(self.memory, message.text, project_id=run.project_id,
+                *interactive.tools(), *self.mcp.tools(run.stopped), plan.tool(),
+                *create_memory_tools(self.memory, run.authorization_text, project_id=run.project_id,
                 thread_id=run.thread_id, run_id=run.id, message_id=message.id)]
             tools.append(library_search_tool(self.library, project_id=run.project_id or 'default',
                                              projects=self.store.projects))
-            project_id = run.project_id or DEFAULT_PROJECT_ID
-            tools.append(delegation_tool(run.model, tools, self.model_calls,
-                system_context=inject_project([], self.store.project(project_id), folders=run.folders),
-                library_tool=delegated_library_tool(self.library, project_id=project_id),
-                should_stop=run.stop.is_set, record_call=lambda call, values: record_call(call, values, "delegation"),
-                publish=publish_delegation))
+            previous = self.history_graph.get_state(config)
+            prior = previous.values.get("messages", [])
+            tools.extend(delegation_tools(lambda mode, task, _layer: self.execute_child(run, mode, task, prior),
+                layer=run.layer, budget=run.budget, parallelism=self.model_calls.max_calls,
+                should_stop=run.stopped, publish=publish_delegation))
             graph = create_agent_graph(
-                run.model, tools, checkpointer=self.checkpointer, should_stop=run.stop.is_set,
+                run.model, tools, checkpointer=self.checkpointer, should_stop=run.stopped,
                 prepare_messages=prepare, model_calls=self.model_calls, process_tools=process_tools,
                 model_identity={"provider": run.choice.provider, "model": run.choice.model},
-                record_call=record_call,
+                record_call=record_call, wait_for_model_slot=run.parent is not None,
             )
-            if graph.get_state(config).next:
+            if previous.next:
                 self.settle(graph, config, "上次执行中断，可以继续当前对话。", "interrupted")
             for mode, data in graph.stream(
                 {"messages": [self.system_message, message]}, config,
                 stream_mode=["messages", "updates"],
             ):
-                if run.stop.is_set():
+                if run.stopped():
                     continue
                 stream_id = f"stream-{run.id}-{model_index}"
                 if mode == "messages":
@@ -509,15 +568,21 @@ class AgentRuntime:
                                 })
                                 logger.info("run=%s tool=%s args=%s", run.id, call["name"], call["args"])
                         elif isinstance(completed, ToolMessage):
-                            run.emit("tool_end", message=serialize_message(completed, calls), replace_id=f"tool-{completed.tool_call_id}")
+                            rendered = delegated_results.pop(completed.tool_call_id, None) or serialize_message(completed, calls)
+                            run.emit("tool_end", message=rendered, replace_id=f"tool-{completed.tool_call_id}")
                             logger.info("run=%s tool=%s status=%s", run.id, completed.name, completed.status)
-            if run.stop.is_set():
+            if run.stopped():
                 raise RunCancelled()
             messages = graph.get_state(config).values.get("messages", [])
             if not messages or not isinstance(messages[-1], AIMessage) or not messages[-1].text:
                 raise ValueError("模型未返回正式回答，请重试。")
+            if run.parent:
+                answer = messages[-1].text[:4000]
+                run.result = {"status": status, "answer": answer, "sources": result_sources(messages, answer)}
         except Exception as error:
-            if isinstance(error, RunCancelled) or run.stop.is_set():
+            if run.timed_out() and not run.stop.is_set() and not run.parent.stopped():
+                status, terminal, reason = "timeout", "error", "子 Agent 等待超时。"
+            elif isinstance(error, RunCancelled) or run.stopped():
                 status, terminal, reason = "cancelled", "cancelled", "任务已停止。"
             elif isinstance(error, GraphRecursionError):
                 status, terminal, reason = "failed", "error", "已达到执行步数上限，本轮停止。"
@@ -527,6 +592,7 @@ class AgentRuntime:
             else:
                 status, terminal, reason = "failed", "error", f"执行失败，{error}"
             logger.warning("run=%s %s", run.id, reason)
+            run.result = {"status": status, "error": reason}
             try:
                 if graph is not None:
                     self.settle(graph, config, reason, status)
@@ -534,6 +600,11 @@ class AgentRuntime:
                 logger.exception("无法保存中断状态 run=%s", run.id)
             run.emit("notice", message=reason, status=status)
         finally:
+            if interactive:
+                try:
+                    interactive.close()
+                except OSError:
+                    logger.exception("无法关闭浏览器会话 run=%s", run.id)
             try:
                 plan.finish("任务已停止，步骤结果尚未确认。" if status == "cancelled" else "任务已结束，此步骤尚未确认完成。")
             except Exception:
@@ -545,7 +616,12 @@ class AgentRuntime:
             except Exception:
                 logger.exception("无法归档或回收检查点 run=%s", run.id)
             self.store.finish(run.thread_id, run.id, status, max(0, round((time.monotonic() - run.started_monotonic) * 1000)))
-            self.memory.finish_run(run.id, successful=status == "complete")
+            if run.parent and not run.result:
+                run.result = {"status": status}
+            try:
+                self.memory.finish_run(run.id, successful=status == "complete")
+            except Exception:
+                logger.exception("无法结算记忆候选 run=%s", run.id)
             run.emit(terminal, run_id=run.id, thread_id=run.thread_id, run=self.store.run(run.id))
             with self.lock:
                 self.runs.pop(run.id, None)

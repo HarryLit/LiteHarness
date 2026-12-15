@@ -12,6 +12,46 @@ async function send(page: import("@playwright/test").Page, text: string) {
   await page.getByRole("button", { name: "发送消息" }).click();
 }
 
+test("对话地址支持刷新、切换和浏览器前进后退", async ({ page }) => {
+  await page.goto("/");
+  await send(page, "URL 恢复第一条对话");
+  await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
+  const firstUrl = new URL(page.url());
+  expect(firstUrl.searchParams.get("thread")).toBeTruthy();
+  await page.getByRole("button", { name: "新建对话", exact: true }).click();
+  await send(page, "URL 恢复第二条对话");
+  await expect(page.getByText("已收到，URL 恢复第二条对话")).toBeVisible();
+  const secondUrl = new URL(page.url());
+  expect(secondUrl.searchParams.get("thread")).toBeTruthy();
+  expect(secondUrl.searchParams.get("thread")).not.toBe(firstUrl.searchParams.get("thread"));
+  await page.goto(firstUrl.href);
+  await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
+  await page.getByRole("button", { name: "URL 恢复第二条对话", exact: true }).click();
+  await expect(page.getByText("已收到，URL 恢复第二条对话")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
+  await page.goForward();
+  await expect(page.getByText("已收到，URL 恢复第二条对话")).toBeVisible();
+  await page.goto("/?thread=missing-conversation");
+  await expect(page.getByText("该对话不存在或已被删除。")).toBeVisible();
+  await expect(page).toHaveURL(/thread=(?:#.*)?$/);
+});
+
+test("对话中输入和清空多行草稿时输入框正常伸缩", async ({ page }) => {
+  await page.goto("/");
+  await send(page, "输入框伸缩测试");
+  await expect(page.getByText("已收到，输入框伸缩测试")).toBeVisible();
+  const input = page.getByRole("textbox", { name: "消息" });
+  const initial = await input.evaluate((element) => element.getBoundingClientRect().height);
+  await input.fill(Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 行`).join("\n"));
+  await expect.poll(() => input.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(initial);
+  await input.fill("");
+  await expect.poll(() => input.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(initial + 1);
+  await expect(page.getByText("已收到，输入框伸缩测试")).toBeVisible();
+});
+
 test("文字草稿跨会话隔离并在刷新后恢复", async ({ page }) => {
   await page.goto("/");
   await send(page, "草稿隔离对话");
@@ -45,6 +85,7 @@ test("发送失败后恢复文字和图片，可明确再次发送", async ({ pa
       body: JSON.stringify({ detail: "临时不可用" }),
     }),
   );
+  await expect(page.getByRole("button", { name: "添加图片", exact: true })).toBeEnabled();
   await page.locator("input[type=file]").setInputFiles([
     { name: "draft.png", mimeType: "image/png", buffer: pixel },
     { name: "draft2.png", mimeType: "image/png", buffer: pixel },
@@ -98,6 +139,7 @@ test("多图选择、拖拽和粘贴会追加，发送后刷新保留全部图�
   await page.goto("/");
   await expect(page.locator(".composer-model")).toBeVisible();
   await expect(page.locator(".topbar .model-name")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "添加图片", exact: true })).toBeEnabled();
   await expect(page.getByText(/图片.*上限/)).toHaveCount(0);
   await page.locator("input[type=file]").setInputFiles([
     { name: "one.png", mimeType: "image/png", buffer: pixel },
@@ -155,6 +197,7 @@ test("多图选择、拖拽和粘贴会追加，发送后刷新保留全部图�
 
 test("仅在图片达到大小限制时提示，超大图片不覆盖已选图片", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "添加图片", exact: true })).toBeEnabled();
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "kept.png", mimeType: "image/png", buffer: pixel });
@@ -177,6 +220,7 @@ test("仅在图片达到大小限制时提示，超大图片不覆盖已选图�
 
 test("图片达到数量上限时提示并拒绝多余图片，移除后可继续添加", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "添加图片", exact: true })).toBeEnabled();
   const input = page.locator("input[type=file]");
   await input.setInputFiles(Array.from({ length: 11 }, (_, index) => ({ name: `image-${index}.png`, mimeType: "image/png", buffer: pixel })));
   await expect(page.getByAltText("待发送的图片")).toHaveCount(10);
@@ -313,6 +357,7 @@ test("切换会话后保留流式内容，其他会话可以独立发送", async
 
 test("图片预览支持 Escape 关闭和焦点恢复", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "添加图片", exact: true })).toBeEnabled();
   await page.locator("input[type=file]").setInputFiles({
     name: "preview.png",
     mimeType: "image/png",

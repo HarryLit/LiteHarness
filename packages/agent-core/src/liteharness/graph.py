@@ -34,6 +34,7 @@ def create_agent_graph(
     process_tools: Callable[[list[BaseMessage]], list[BaseMessage]] | None = None,
     model_identity: dict[str, str] | None = None,
     record_call: Callable | None = None,
+    wait_for_model_slot: bool = False,
 ) -> CompiledStateGraph:
     available_tools = get_tools() if tools is None else list(tools)
     model_with_tools = model.bind_tools(available_tools)
@@ -52,7 +53,7 @@ def create_agent_graph(
         def invoke():
             call = lambda: model_with_tools.invoke(messages)
             return record_call(call, messages) if record_call else call()
-        response = model_calls.invoke(invoke, should_stop or (lambda: False)) if model_calls else invoke()
+        response = model_calls.invoke(invoke, should_stop or (lambda: False), wait_for_slot=wait_for_model_slot) if model_calls else invoke()
         check_cancelled()
         if model_identity is not None:
             response.response_metadata["liteharness_model"] = model_identity

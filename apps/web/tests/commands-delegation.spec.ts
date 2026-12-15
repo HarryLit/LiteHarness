@@ -11,14 +11,16 @@ test("斜杠补全、帮助、模板和未知命令确认走真实 API", async (
   await expect(options).toHaveCount(0);
   await input.fill("/he");
   await expect(options).toBeVisible();
-  await input.press("ArrowDown");
-  await input.press("Enter");
-  await expect(input).toHaveValue("/help");
+  await expect(options.getByRole("option").first()).toHaveAttribute("aria-selected", "true");
   await input.press("Enter");
   const help = page.getByRole("dialog", { name: "斜杠命令" });
   await expect(help).toContainText('/review {"topic": "…"}');
   await expect(help).not.toContainText("/exit");
   await help.getByRole("button", { name: "关闭弹窗" }).click();
+  await input.fill("/rev");
+  await expect(options.getByRole("option").first()).toHaveAttribute("aria-selected", "true");
+  await input.press("Enter");
+  await expect(input).toHaveValue('/review {"topic": "…"}');
   await input.fill('/review {"topic":"索引"}');
   await input.press("Enter");
   await expect(page.getByText("已收到，检查 索引", { exact: true })).toBeVisible();
@@ -125,9 +127,29 @@ test("子 Agent 走真实图和资料库，引用刷新后仍可打开", async (
     await page.reload();
     await expect(result).toBeVisible();
     await page.getByRole("button", { name: "已完成，展开执行过程" }).click();
-    await page.locator(".tool-card summary").filter({ hasText: "委派资料助手" }).click();
-    await expect(page.getByRole("group", { name: "委派资料助手详情" })).toContainText("查找部署说明");
+    await page.locator(".tool-card summary").filter({ hasText: "委派子任务" }).click();
+    await expect(page.getByRole("group", { name: "委派子任务详情" })).toContainText("查找部署说明");
+    await page.getByRole("button", { name: "查看子会话" }).click();
+    await expect(page.getByRole("dialog", { name: "子会话记录" })).toContainText("找到部署说明");
   } finally {
     await request.delete(`/api/library/documents/${document.id}`);
   }
+});
+
+test("Fork 继承已完成历史，Spawn 隔离历史，第四层被拒绝", async ({ page, request }) => {
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("用于 Fork 的已完成历史");
+  await input.press("Enter");
+  await expect(page.getByText("已收到，用于 Fork 的已完成历史", { exact: true })).toBeVisible();
+  await expect(input).toBeEnabled();
+  const stream = page.waitForResponse((response) => response.url().endsWith("/api/chat"));
+  await input.fill("开始验证嵌套");
+  await input.press("Enter");
+  await expect(page.getByText("已拒绝创建第四层", { exact: true })).toBeVisible();
+  const events = (await (await stream).text()).trim().split("\n").map((line) => JSON.parse(line));
+  const root = events.find((event) => event.type === "start").thread_id;
+  const requests = await (await request.get(`/api/threads/${root}/model-requests`)).json();
+  expect(new Set(requests.items.filter((item: { child_thread_id?: string }) => item.child_thread_id)
+    .map((item: { child_thread_id: string }) => item.child_thread_id)).size).toBe(2);
 });

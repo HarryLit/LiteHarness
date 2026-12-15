@@ -274,7 +274,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
         require_thread(runtime, thread_id)
         ledger = runtime.usage_ledger
         with ledger.lock:
-            rows = ledger.connection.execute("SELECT id,call_id,run_id,purpose,provider,model,started_at,finished_at,status,input_tokens,output_tokens,cached_tokens,cache_status,capture_source FROM model_requests WHERE thread_id=? ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?", (thread_id, limit + 1, offset)).fetchall()
+            rows = ledger.connection.execute("SELECT id,call_id,run_id,child_thread_id,root_run_id,purpose,provider,model,started_at,finished_at,status,input_tokens,output_tokens,cached_tokens,cache_status,capture_source FROM model_requests WHERE thread_id=? OR child_thread_id=? ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?", (thread_id, thread_id, limit + 1, offset)).fetchall()
         return {"items": [dict(row) for row in rows[:limit]], "next_offset": offset + limit if len(rows) > limit else None}
 
     @app.get("/api/threads/{thread_id}/model-requests/{request_id}")
@@ -284,7 +284,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
         require_thread(runtime, thread_id)
         ledger = runtime.usage_ledger
         with ledger.lock:
-            row = ledger.connection.execute("SELECT * FROM model_requests WHERE id=? AND thread_id=?", (request_id, thread_id)).fetchone()
+            row = ledger.connection.execute("SELECT * FROM model_requests WHERE id=? AND (thread_id=? OR child_thread_id=?)", (request_id, thread_id, thread_id)).fetchone()
         if row is None:
             raise HTTPException(404, "请求记录不存在。")
         result = dict(row)
@@ -408,6 +408,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
         content = []
         if message.strip():
             content.append({"type": "text", "text": message.strip()})
+        validated = []
         for uploaded_image in uploaded_images:
             data = await uploaded_image.read(10 * 1024 * 1024 + 1)
             await uploaded_image.close()
@@ -421,9 +422,8 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
                     raise ValueError()
             except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
                 raise HTTPException(422, "请上传有效的 PNG、JPEG、WebP 或 GIF 图片。")
-            url = await asyncio.to_thread(runtime.attachments.save, data, image_format)
-            content.append({"type": "image_url", "image_url": {"url": url}})
-        if not content:
+            validated.append((data, image_format))
+        if not content and not validated:
             raise HTTPException(422, "请输入文字或选择图片。")
         default = runtime.registry.default
         choice = ModelChoice(
@@ -435,8 +435,11 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
             definition = runtime.registry.model_definition(choice)
             if definition.get("vision") is False:
                 previous = runtime.history(thread_id)
-                if any(block.get("type") == "image_url" for block in content) or any(item["images"] for item in previous):
+                if validated or any(item["images"] for item in previous):
                     raise ConfigError("该模型不支持图片，请选择支持图片的模型，或新建文字对话。")
+            for data, image_format in validated:
+                url = await asyncio.to_thread(runtime.attachments.save, data, image_format)
+                content.append({"type": "image_url", "image_url": {"url": url}})
             run = runtime.start(thread_id, HumanMessage(content=content), choice=choice, started_at=received_at,
                                 started_monotonic=received_monotonic, client_ip=request.client.host if request.client else None,
                                 local_client=is_local_request(request))

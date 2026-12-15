@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileText, Search, Upload } from "lucide-react";
+import { FileText, LoaderCircle, Search, Upload, X } from "lucide-react";
 import { Select } from "antd";
 import { api, type Project } from "../api";
 import Modal from "./Modal";
@@ -52,17 +52,19 @@ export default function LibraryPage({ projects }: { projects: Project[] }) {
   const [retrievalError, setRetrievalError] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<LibrarySource[] | null>(null);
+  const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [replacement, setReplacement] = useState<File | null>(null);
   const [uploadProject, setUploadProject] = useState<string | undefined>();
   const [editProject, setEditProject] = useState<string | undefined>();
   const [editNote, setEditNote] = useState("");
-  const [searchProject, setSearchProject] = useState("all");
+  const [searchProject, setSearchProject] = useState<string | undefined>();
   const projectOptions = projects.filter((project) => project.id !== "default").map((project) => ({ value: project.id, label: project.name }));
   const ownershipOptions = [{ value: "", label: "全局" }, ...projectOptions];
   const projectName = (id: string | null) => id && id !== "default" ? (projects.find((project) => project.id === id)?.name ?? "项目不可用") : "全局";
   const input = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const availableCount = documents.filter((item) => item.status === "available").length;
   const staleCount = documents.filter((item) => item.status === "stale").length;
   const visible = documents.filter((item) => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
@@ -244,20 +246,22 @@ export default function LibraryPage({ projects }: { projects: Project[] }) {
             event.preventDefault();
             if (!query.trim() || busy) return;
             setHits(null);
+            setSearching(true);
             void run(async () => {
               const params = new URLSearchParams({ q: query.trim() });
-              if (searchProject === "global" || searchProject === "all") params.set("scope", searchProject);
+              if (!searchProject || searchProject === "global") params.set("scope", searchProject ?? "all");
               else { params.set("scope", "project"); params.set("project_id", searchProject); params.set("include_global", "false"); }
               setHits(await api<LibrarySource[]>(`${path}/search?${params}`));
-            }, false);
+            }, false).finally(() => setSearching(false));
           }}>
-            <label className="library-search"><Search size={17} /><input value={query} maxLength={500} onChange={(event) => setQuery(event.target.value)} placeholder="输入问题或关键词" aria-label="检索词" /></label>
-            <Select className="library-scope-select" aria-label="检索范围" value={searchProject}
-              options={[{ value: "all", label: "全部资料" }, { value: "global", label: "仅全局" }, ...projectOptions]}
+            <label className="library-search"><Search size={17} /><input ref={searchInput} value={query} disabled={searching} maxLength={500} onChange={(event) => setQuery(event.target.value)} placeholder="输入问题或关键词" aria-label="检索词" />{query && <button type="button" className="library-search-clear" aria-label="清空检索词" disabled={searching} onClick={() => { setQuery(""); setHits(null); searchInput.current?.focus(); }}><X size={16} /></button>}</label>
+            <Select className="library-scope-select" aria-label="检索范围" value={searchProject} placeholder="全部资料" allowClear disabled={searching}
+              options={[{ value: "global", label: "仅全局" }, ...projectOptions]}
               onChange={(value) => { setSearchProject(value); setHits(null); }} />
-            <button className="secondary-button" disabled={busy || !query.trim()}>检索</button>
+            <button className="secondary-button" disabled={busy || !query.trim()}>{searching ? "检索中…" : "检索"}</button>
           </form>
           <p className="library-meta">{retrievalMode === 'hybrid' ? '关键词＋语义混合检索' : retrievalMode === 'keyword' ? '关键词检索（未配置向量服务）' : '正在读取检索配置' } · {hits ? `共 ${hits.length} 个结果` : '返回全部命中片段'}</p>
+          {searching && <p className="library-search-loading" role="status"><LoaderCircle size={16} className="spin" aria-hidden="true" /> 正在检索资料…</p>}
           {hits && (hits.length
             ? <><div className="library-table-scroll" role="region" aria-label="检索结果列表" tabIndex={0}>
                 <table className="library-document-table library-results-table">
