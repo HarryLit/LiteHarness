@@ -2428,6 +2428,7 @@ summary::-webkit-details-marker {
 .compact-summary { max-height: 65vh; overflow: auto; overflow-wrap: anywhere; padding-right: 8px; }
 
 .modal:has(.compact-summary) { width: min(720px, calc(100vw - 36px)); }
+.modal.compact-summary-dialog { width: min(980px, calc(100vw - 36px)); }
 
 /* The conversation owns a fixed project and folder scope after its first request. */
 .composer-caption-left { display:flex; align-items:center; gap:14px; min-width:0; flex-wrap:wrap; }

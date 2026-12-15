@@ -13,7 +13,7 @@ export default function CompactRecord({ message }: { message: Message }) {
       <span>compact 已经压缩</span>
       <ChevronRight size={14} aria-hidden="true" />
     </button>
-    {open && <Modal title="压缩后的摘要" onClose={() => setOpen(false)}>
+    {open && <Modal title="压缩后的摘要" className="compact-summary-dialog" onClose={() => setOpen(false)}>
       {message.created_at && <time className="compact-record-time" dateTime={message.created_at}>{new Date(message.created_at).toLocaleString("zh-CN", { hour12: false })}</time>}
       <div className="markdown compact-summary"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> }}>{message.content}</ReactMarkdown></div>
     </Modal>}
