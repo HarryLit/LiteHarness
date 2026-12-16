@@ -31,6 +31,7 @@ import { Composer } from "./components/Composer";
 import MessageView, { ReplyMessages } from "./components/MessageView";
 import MessageTimeline from "./components/MessageTimeline";
 import Modal from "./components/Modal";
+import WriteApproval from "./components/WriteApproval";
 import Sidebar from "./components/Sidebar";
 import ModelPicker, { thinkingLabel } from "./components/ModelPicker";
 import { useChat } from "./useChat";
@@ -709,11 +710,15 @@ export default function App() {
         </div>
         <Composer
           conversationId={chat.selected}
-          contextControl={<>
-            <ProjectWorkspace projects={chat.projects} projectId={chat.activeProjectId} locked={chat.projectLocked} disabled={!chat.connected || chat.loading || chat.historyLoading} onChange={(id) => void chat.chooseConversationProject(id)} />
+          permissionMode={chat.permissionMode}
+          fullAccessAllowed={chat.fullAccessAllowed}
+          onPermissionChange={chat.setPermissionMode}
+          projectControl={<ProjectWorkspace projects={chat.projects} projectId={chat.activeProjectId} locked={chat.projectLocked} disabled={!chat.connected || chat.loading || chat.historyLoading} onChange={(id) => void chat.chooseConversationProject(id)} />}
+          contextControl={
             <ContextControl usage={chat.contextUsage} open={contextOpen} onOpenChange={setContextOpen} disabled={!chat.connected || compactingThread !== null}>
-            <ContextPanel threadId={chat.selected} choice={chat.selection} usage={chat.contextUsage} busy={chat.busy} onCompacted={chat.appendCompact} onUpdated={chat.refreshContext} />
-          </ContextControl></>}
+              <ContextPanel threadId={chat.selected} choice={chat.selection} usage={chat.contextUsage} busy={chat.busy} onCompacted={chat.appendCompact} onUpdated={chat.refreshContext} />
+            </ContextControl>
+          }
           ref={input}
           scrollViewport={scroll.viewport}
           scrollBody={scroll.body}
@@ -747,6 +752,7 @@ export default function App() {
           onImage={setImage}
           onError={chat.setError}
         />
+        {chat.approvalRunId && <WriteApproval key={chat.approvalRunId} runId={chat.approvalRunId} />}
         {commandHelp && <Modal title="斜杠命令" onClose={() => setCommandHelp(false)}>
           <dl className="slash-help">{commands.map((command) => <div key={command.name}>
             <dt>{command.usage}</dt><dd>{command.description}</dd>

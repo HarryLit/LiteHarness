@@ -11,6 +11,7 @@ import type {
 } from "./api";
 
 export type Draft = { text: string; files: File[] };
+export type PermissionMode = "workspace" | "full_access";
 export const MAX_IMAGES = 10;
 type Running = { id: string | null; stopping: boolean };
 export type HistoryIndexItem = { id: string; preview: string; image_count: number; reply_preview?: string; created_at?: string | null };
@@ -107,6 +108,8 @@ export function useChat() {
   const [loading, setLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
+  const [fullAccessAllowed, setFullAccessAllowed] = useState(false);
+  const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
 
   function patchDraft(key: string, patch: Partial<Draft>) {
     const next = {
@@ -268,7 +271,7 @@ export function useChat() {
     try {
       const [items, health, models, projectItems, workspace] = await Promise.all([
         refreshThreads(),
-        api<{ model: string }>("/api/health"),
+        api<{ model: string; full_access_allowed?: boolean }>("/api/health"),
         api<ModelCatalog>("/api/models"),
         api<Project[]>("/api/projects"),
         api<{folders: string[]}>("/api/workspace"),
@@ -279,6 +282,7 @@ export function useChat() {
         projectRef.current = "all"; setProjectFilter("all");
       }
       setModel(health.model);
+      setFullAccessAllowed(health.full_access_allowed === true);
       setCatalog(models);
       setConnected(true);
       let saved = threadFromUrl();
@@ -414,6 +418,7 @@ export function useChat() {
 
   async function send(expandedText?: string) {
     const originalKey = selectedRef.current ?? newDraftKey();
+    const permissionMode = fullAccessAllowed ? permissionModes[originalKey] ?? "workspace" : "workspace";
     const newProject = projectRef.current === "all" ? "default" : projectRef.current;
     const payload = draftsRef.current[originalKey] ?? emptyDraft;
     const choice = validChoice(originalKey);
@@ -455,6 +460,11 @@ export function useChat() {
       if (!id) {
         const thread = await api<Thread>("/api/threads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project_id: newProject }) });
         id = thread.id;
+        setPermissionModes((previous) => {
+          const next = { ...previous, [thread.id]: permissionMode };
+          delete next[originalKey];
+          return next;
+        });
         if (choice) saveChoice(id, validChoice(originalKey) ?? choice);
         requests.current.set(id, controller);
         setThreads((previous) => [thread, ...previous]);
@@ -490,6 +500,7 @@ export function useChat() {
       const form = new FormData();
       form.set("thread_id", id);
       form.set("message", text);
+      form.set("permission_mode", permissionMode);
       if (choice) {
         form.set("model_provider", choice.provider);
         form.set("model_name", choice.model);
@@ -663,6 +674,7 @@ export function useChat() {
     threads,
     selected,
     current,
+    approvalRunId: running?.id ?? current?.active_run_id,
     model: validChoice(selected ?? newDraftKey())?.model ?? model,
     catalog,
     selection: validChoice(selected ?? newDraftKey()),
@@ -670,6 +682,12 @@ export function useChat() {
       saveChoice(selectedRef.current ?? newDraftKey(), choice),
     loading,
     connected,
+    fullAccessAllowed,
+    permissionMode: fullAccessAllowed ? permissionModes[selected ?? newDraftKey()] ?? "workspace" : "workspace",
+    setPermissionMode: (mode: PermissionMode) => {
+      const key = selectedRef.current ?? newDraftKey();
+      setPermissionModes((previous) => ({ ...previous, [key]: mode }));
+    },
     error,
     setError,
     unread,

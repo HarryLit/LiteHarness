@@ -57,7 +57,7 @@ def stop_process(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def create_command_tool(workspace: Path, folders: list[str] | None = None) -> BaseTool:
+def create_command_tool(workspace: Path, folders: list[str] | None = None, *, approve_command=None) -> BaseTool:
     from liteharness.workspaces import WorkspaceScope
     scope = WorkspaceScope(folders) if folders else None
 
@@ -80,6 +80,8 @@ def create_command_tool(workspace: Path, folders: list[str] | None = None) -> Ba
         arguments = list(command)
         if arguments[0].lower() in {"python", "python3", "python.exe", "python3.exe"}:
             arguments[0] = sys.executable
+        if approve_command is not None:
+            approve_command("执行命令", directory, command=arguments)
         environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
         invocation = arguments
         if os.name == "nt":

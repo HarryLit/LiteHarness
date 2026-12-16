@@ -21,6 +21,7 @@ from apps.api.storage import ThreadStore, now
 from apps.api.attachments import AttachmentStore
 from apps.api.model_selection import ModelChoice, ModelRegistry
 from apps.api.usage_ledger import UsageLedger
+from apps.api.write_approvals import WriteApprovals
 from apps.api.history import HistoryStore, prune_checkpoints
 from liteharness.memory import create_memory_tools
 from liteharness.memory_service import MemoryService
@@ -93,6 +94,7 @@ class Run:
     started_monotonic: float = field(default_factory=time.monotonic)
     client_ip: str | None = field(default=None, repr=False)
     local_client: bool = False
+    full_access: bool = False
     parent: "Run | None" = field(default=None, repr=False)
     layer: int = 1
     root_thread_id: str | None = None
@@ -100,6 +102,15 @@ class Run:
     authorization_text: str = field(default="", repr=False)
     budget: DelegationBudget = field(default_factory=DelegationBudget)
     result: dict = field(default_factory=dict)
+    approvals: WriteApprovals = field(default_factory=WriteApprovals)
+
+    def approve(self, operation, target, *, command=None):
+        root = self
+        while root.parent is not None:
+            root = root.parent
+        if not root.local_client:
+            raise ValueError("此操作需要在本机界面授权。")
+        root.approvals.ask(operation, target, child=self is not root, stopped=self.stopped, command=command)
 
     def stopped(self):
         return self.stop.is_set() or self.timed_out() or (self.parent is not None and self.parent.stopped())
@@ -267,20 +278,23 @@ class AgentRuntime:
             raise ValueError("会话文件夹不存在，请恢复文件夹后继续。")
         return folders
 
-    def scoped_tools(self, folders, *, client_ip=None, local_client=False):
-        local = [*create_file_tools(Path(folders[0]), folders), create_command_tool(Path(folders[0]), folders)]
+    def scoped_tools(self, folders, *, client_ip=None, local_client=False, approve=None, full_access=False):
+        workspace = Path(folders[0])
+        local = [*create_file_tools(workspace, folders, approve_write=approve, full_access=full_access),
+                 create_command_tool(workspace, None if full_access else folders, approve_command=approve)]
         replacements = {tool.name: tool for tool in local}
         location = create_location_tool(client_ip, allow_egress_lookup=local_client)
         replacements[location.name] = location
         return [replacements.get(tool.name, tool) for tool in self.tools if tool.name != "run_wsl_command"]
 
-    def prepare_context(self, messages, project_id, folders, core=""):
+    def prepare_context(self, messages, project_id, folders, core="", *, external_write=False, full_access=False):
         project_id = project_id or DEFAULT_PROJECT_ID
         # Replace legacy/global environment on every request, including existing checkpoints.
         system = create_system_message(Path(folders[0]))
         values = [system, *(m for m in messages if m.id != "system")]
         project = self.store.project(project_id) if project_id else None
-        return inject_core_memory(self.skills.inject(inject_project(values, project, folders=folders)), core)
+        values = inject_project(values, project, folders=folders, external_write=external_write, full_access=full_access)
+        return inject_core_memory(self.skills.inject(values), core)
 
     def context_usage(self, thread_id, choice=None, *, project_id=None):
         project_id = project_id or DEFAULT_PROJECT_ID
@@ -385,10 +399,12 @@ class AgentRuntime:
 
     def start(self, thread_id: str, message: HumanMessage, *, choice: ModelChoice | None = None,
               started_at: str | None = None, started_monotonic: float | None = None,
-              client_ip: str | None = None, local_client: bool = False, parent: Run | None = None) -> Run | None:
+              client_ip: str | None = None, local_client: bool = False, parent: Run | None = None,
+              full_access: bool = False) -> Run | None:
         selected = choice or self.registry.default
         run = Run(thread_id, parent.model if parent else self.selected_model(selected), selected,
-                  client_ip=client_ip, local_client=local_client, parent=parent)
+                  client_ip=client_ip, local_client=local_client, parent=parent,
+                  full_access=parent.full_access if parent else local_client and full_access)
         if parent:
             run.budget = parent.budget
             run.root_run_id = parent.root_run_id or parent.id
@@ -473,7 +489,8 @@ class AgentRuntime:
     def execute(self, run: Run, message: HumanMessage) -> None:
         def prepare(messages):
             messages = hide_previous_searches(messages, {"search_library", "search_memory"})
-            values = self.prepare_context(messages, run.project_id, run.folders, core)
+            values = self.prepare_context(messages, run.project_id, run.folders, core,
+                                          external_write=run.local_client, full_access=run.full_access)
             return interactive.prepare(self.attachments.resolve(values))
 
         def publish_plan(steps):
@@ -520,7 +537,8 @@ class AgentRuntime:
             core = self.memory.core_snapshot(project_id=run.project_id)
             interactive = InteractiveTools(self.root / ".env", run.stopped, local=run.local_client,
                 vision=self.registry.model_definition(run.choice).get("vision") is not False)
-            tools = [*self.scoped_tools(run.folders, client_ip=run.client_ip, local_client=run.local_client),
+            tools = [*self.scoped_tools(run.folders, client_ip=run.client_ip, local_client=run.local_client,
+                                        approve=None if run.full_access else run.approve, full_access=run.full_access),
                 *interactive.tools(), *self.mcp.tools(run.stopped), plan.tool(),
                 *create_memory_tools(self.memory, run.authorization_text, project_id=run.project_id,
                 thread_id=run.thread_id, run_id=run.id, message_id=message.id)]

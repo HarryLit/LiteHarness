@@ -114,6 +114,7 @@ test("长命令输出在上下边缘都能接着滚动聊天区", async ({ page 
   const input = page.getByRole("textbox", { name: "消息" });
   await input.fill("长命令输出");
   await input.press("Enter");
+  await page.getByRole("dialog", { name: "操作授权" }).getByRole("button", { name: "允许本次" }).click();
   await expect(page.getByText("命令执行完成。", { exact: true })).toBeVisible();
   const conversation = page.getByRole("log", { name: "对话消息" });
   const pageScroll = page.locator(".page-scroll");
@@ -205,4 +206,41 @@ test("手机布局和会话侧栏", async ({ page }, testInfo) => {
   ).toBeVisible();
   await page.getByRole("button", { name: "关闭侧栏" }).click();
   await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible();
+});
+
+test("子 Agent 写入外部文件前在主会话等待授权", async ({ page }) => {
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("验证子任务写入审批");
+  await input.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "操作授权" });
+  await expect(dialog).toContainText("子 Agent申请创建文件");
+  await expect(dialog).toContainText("check.txt");
+  await expect(page.getByText("文件已写入", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "允许本次" }).click();
+  await expect(page.getByText("文件已写入", { exact: true })).toBeVisible();
+});
+
+test("完全权限由子 Agent 继承，外部写入和命令无需弹窗", async ({ page }) => {
+  await page.goto("/");
+  const permission = page.getByRole("combobox", { name: "工具权限" });
+  await expect(permission).toBeEnabled();
+  await permission.click();
+  await page.getByRole("option", { name: "完全权限" }).click();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("验证完全权限");
+  await input.press("Enter");
+  await expect(page.getByText("完全权限写入并核对成功", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "操作授权" })).toHaveCount(0);
+  await expect(page.locator(".composer-permission")).toContainText("完全权限");
+  await page.reload();
+  await expect(page.locator(".composer-permission")).toContainText("工作空间");
+});
+
+test("远程请求无法启用完全权限", async ({ request }) => {
+  const response = await request.post("/api/chat", {
+    headers: { Origin: "https://example.com" },
+    form: { thread_id: "unused", message: "验证完全权限", permission_mode: "full_access" },
+  });
+  expect(response.status()).toBe(403);
 });

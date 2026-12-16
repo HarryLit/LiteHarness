@@ -29,12 +29,42 @@ def write_text(path: Path, content: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def create_file_tools(workspace: Path, folders: list[str] | None = None) -> list[BaseTool]:
-    from liteharness.workspaces import WorkspaceScope
+def create_file_tools(workspace: Path, folders: list[str] | None = None, *,
+                      approve_write=None, full_access=False) -> list[BaseTool]:
+    from liteharness.workspaces import OutsideWorkspace, WorkspaceScope
     scope = WorkspaceScope(folders) if folders else None
     def resolve(path, folder="", *, write=False):
-        return scope.resolve(path, folder, explicit=write) if scope else resolve_path(workspace, path)
+        return scope.resolve(path, folder, explicit=write, full_access=full_access) if scope else resolve_path(workspace, path)
     edit_lock = threading.Lock()
+
+    def prepare_write(path, folder, *, replacing=False):
+        try:
+            return resolve(path, folder, write=True), lambda: None
+        except OutsideWorkspace:
+            if approve_write is None:
+                raise
+        candidate = Path(folder).expanduser() / Path(path).expanduser()
+        target = candidate.resolve()
+        if not target.parent.is_dir():
+            raise ValueError("外部目标的父目录必须已存在。")
+
+        def snapshot():
+            try:
+                info = target.stat()
+            except FileNotFoundError:
+                return None
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+        previous = snapshot()
+        if replacing and previous is None:
+            raise ValueError("要修改的文件不存在。")
+        approve_write("修改文件" if replacing else "覆盖文件" if previous else "创建文件", target)
+
+        def recheck():
+            if candidate.resolve() != target or snapshot() != previous:
+                raise ValueError("目标路径或文件已变化，请重新申请写入。")
+
+        return target, recheck
 
     @tool
     def list_directory(path: str = ".", max_entries: int = 200) -> dict:
@@ -101,9 +131,10 @@ def create_file_tools(workspace: Path, folders: list[str] | None = None) -> list
 
     @tool
     def write_file(path: str, content: str, folder: str = "") -> dict:
-        """创建或覆盖 UTF-8 文件。必须传 folder 为系统列出的允许文件夹绝对路径，path 相对于该文件夹。自动创建父目录。"""
-        target = resolve(path, folder, write=True)
+        """创建或覆盖 UTF-8 文件。传入目标文件夹的绝对路径 folder，path 相对于该文件夹。外部写入按当前权限模式处理。"""
+        target, recheck = prepare_write(path, folder)
         with edit_lock:
+            recheck()
             write_text(target, content)
         return {"path": str(target), "characters_written": len(content)}
 
@@ -111,11 +142,12 @@ def create_file_tools(workspace: Path, folders: list[str] | None = None) -> list
     def replace_text(
         path: str, old_text: str, new_text: str, expected_count: int = 1, folder: str = ""
     ) -> dict:
-        """精确替换 UTF-8 文件中的文本，folder 必须指定允许的目标文件夹。默认要求旧文本恰好出现一次。匹配数量不同则报错，原文件保持完整。"""
+        """精确替换 UTF-8 文件中的文本，folder 指定目标文件夹的绝对路径。外部修改按当前权限模式处理。默认要求旧文本恰好出现一次。"""
         if not old_text or expected_count < 1:
             raise ValueError("old_text 不能为空，expected_count 必须大于 0。")
-        target = resolve(path, folder, write=True)
+        target, recheck = prepare_write(path, folder, replacing=True)
         with edit_lock:
+            recheck()
             with target.open(encoding="utf-8-sig", newline="") as file:
                 content = file.read()
             actual_count = content.count(old_text)

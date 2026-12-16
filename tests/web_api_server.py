@@ -35,6 +35,38 @@ class BrowserTestModel(BaseChatModel):
 
     def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
         user = next(message for message in reversed(messages) if isinstance(message, HumanMessage))
+        if user.text in {"验证子任务写入审批", "写入外部测试文件", "验证完全权限", "完全权限外部写入"}:
+            child = user.text in {"写入外部测试文件", "完全权限外部写入"}
+            full_access = user.text in {"验证完全权限", "完全权限外部写入"}
+            target = Path(directory.name) / "approval-output"
+            target.mkdir(exist_ok=True)
+            filename = "full.txt" if full_access else "check.txt"
+            if child and full_access and isinstance(messages[-1], ToolMessage) and messages[-1].name == "write_file":
+                assert messages[-1].status == "success"
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "run_command", "args": json.dumps({"cwd": str(target), "command": [
+                        "python", "-c", "from pathlib import Path; print(Path('full.txt').read_text())",
+                    ]}), "id": "full-access-command", "index": 0,
+                }]))
+                return
+            if isinstance(messages[-1], ToolMessage):
+                if child and full_access:
+                    result = json.loads(messages[-1].text)
+                    assert result["returncode"] == 0 and result["stdout"].strip() == "approved"
+                    output = "完全权限写入并核对成功"
+                elif child:
+                    output = "文件已写入" if messages[-1].status == "success" else "写入未获批准"
+                else:
+                    output = json.loads(messages[-1].text)["tasks"][0]["answer"]
+                yield ChatGenerationChunk(message=AIMessageChunk(content=output))
+            else:
+                name = "write_file" if child else "spawn_agent"
+                args = ({"folder": str(target), "path": filename, "content": "approved"} if child else
+                        {"task": "完全权限外部写入" if full_access else "写入外部测试文件"})
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": name, "args": json.dumps(args), "id": name + "-approval", "index": 0,
+                }]))
+            return
         if user.text == "查找部署说明":
             assert {"write_file", "run_command", "read_skill", "search_library", "spawn_agent", "fork_agent"} <= self.bound_tools
             assert not any(message.text == "委派资料助手验证" for message in messages)

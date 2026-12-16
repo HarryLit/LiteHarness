@@ -6,6 +6,7 @@ import queue
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, Query
 from fastapi.responses import FileResponse, StreamingResponse
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 from openai import APIError
 
 from apps.api.capability_settings import router as capability_settings_router
-from apps.api.client_environment import is_local_request
+from apps.api.client_environment import is_local_request, require_local
 from apps.api.library_api import library_error, router as library_router
 from apps.api.memory_api import router as memory_router
 from apps.api.project_files import router as project_files_router
@@ -69,6 +70,10 @@ class SlashCommandInput(BaseModel):
     text: str = Field(max_length=100000)
 
 
+class WriteDecision(BaseModel):
+    decision: Literal["once", "directory", "deny"]
+
+
 def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) -> FastAPI:
     root = root or Path(__file__).resolve().parents[2]
 
@@ -98,6 +103,25 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
     app.add_exception_handler(LibraryError, library_error)
     app.include_router(library_router)
 
+    def run_approvals(run_id, request):
+        require_local(request)
+        runtime = request.app.state.runtime
+        with runtime.lock:
+            run = runtime.runs.get(run_id)
+            if run is None or run.parent is not None or not run.local_client or run.stopped():
+                raise HTTPException(404, "审批任务已结束。")
+            return run.approvals
+
+    @app.get("/api/runs/{run_id}/write-approvals")
+    def write_approvals(run_id: str, request: Request):
+        return run_approvals(run_id, request).list_pending()
+
+    @app.post("/api/runs/{run_id}/write-approvals/{approval_id}")
+    def decide_write(run_id: str, approval_id: str, body: WriteDecision, request: Request):
+        if not run_approvals(run_id, request).decide(approval_id, body.decision):
+            raise HTTPException(409, "此审批已处理或选项无效。")
+        return {"ok": True}
+
     @app.get("/api/commands")
     def list_commands():
         return CommandCatalog(root / "commands").list("web")
@@ -111,7 +135,8 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
 
     @app.get("/api/health")
     def health(request: Request):
-        return {"status": "ok", "model": getattr(request.app.state.runtime.model, "model_name", "configured")}
+        return {"status": "ok", "model": getattr(request.app.state.runtime.model, "model_name", "configured"),
+                "full_access_allowed": is_local_request(request)}
 
     @app.get("/api/threads")
     def threads(request: Request, project_id: str | None = None, unassigned: bool = False):
@@ -396,10 +421,14 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
         model_provider: str | None = Form(None),
         model_name: str | None = Form(None),
         model_thinking: str | None = Form(None),
+        permission_mode: Literal["workspace", "full_access"] = Form("workspace"),
     ):
         received_at = now()
         received_monotonic = time.monotonic()
         runtime = request.app.state.runtime
+        local_client = is_local_request(request)
+        if permission_mode == "full_access" and not local_client:
+            raise HTTPException(403, "完全权限仅可在本机使用。")
         if runtime.store.get(thread_id) is None:
             raise HTTPException(404, "会话不存在。")
         uploaded_images = ([image] if image is not None else []) + (images or [])
@@ -442,7 +471,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
                 content.append({"type": "image_url", "image_url": {"url": url}})
             run = runtime.start(thread_id, HumanMessage(content=content), choice=choice, started_at=received_at,
                                 started_monotonic=received_monotonic, client_ip=request.client.host if request.client else None,
-                                local_client=is_local_request(request))
+                                local_client=local_client, full_access=permission_mode == "full_access")
         except (ConfigError, ValueError) as error:
             raise HTTPException(422, str(error))
         if run is None:

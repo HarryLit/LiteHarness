@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Select, Tooltip } from "antd";
 import {
   ArrowDown,
   ArrowUp,
@@ -7,10 +8,12 @@ import {
   Cpu,
   ImagePlus,
   LoaderCircle,
+  Shield,
+  ShieldAlert,
   Square,
   X,
 } from "lucide-react";
-import { MAX_IMAGES, type Draft } from "../useChat";
+import { MAX_IMAGES, type Draft, type PermissionMode } from "../useChat";
 import type { SlashCommand } from "../slashCommands";
 const IMAGE_LIMIT_MESSAGE = "最多添加 10 张图片，请删除后再添加。";
 
@@ -48,7 +51,11 @@ export const Composer = forwardRef<
   {
     draft: Draft;
     conversationId: string | null;
+    projectControl?: ReactNode;
     contextControl?: ReactNode;
+    permissionMode: PermissionMode;
+    fullAccessAllowed: boolean;
+    onPermissionChange: (mode: PermissionMode) => void;
     model: string;
     thinking?: string;
     onSelectModel: () => void;
@@ -76,7 +83,11 @@ export const Composer = forwardRef<
   {
     draft,
     conversationId,
+    projectControl,
     contextControl,
+    permissionMode,
+    fullAccessAllowed,
+    onPermissionChange,
     model,
     thinking,
     onSelectModel,
@@ -364,28 +375,59 @@ export const Composer = forwardRef<
       </form>
       <div className="composer-caption">
         <div className="composer-caption-left">
-          {contextControl}
+          <Tooltip title="更改权限">
+            <span className="tooltip-button-wrapper">
+              <Select<PermissionMode>
+                aria-label="工具权限"
+                className="composer-permission"
+                variant="borderless"
+                virtual={false}
+                value={permissionMode}
+                disabled={disabled || busy || !online}
+                options={[
+                  {
+                    value: "workspace",
+                    label: <span className="composer-permission-label">
+                      <Shield size={14} aria-hidden="true" />工作空间
+                    </span>,
+                  },
+                  {
+                    value: "full_access",
+                    label: <span className="composer-permission-label">
+                      <ShieldAlert size={14} aria-hidden="true"
+                        className={permissionMode === "full_access" ? "composer-permission-warning" : undefined} />
+                      完全权限
+                    </span>,
+                    disabled: !fullAccessAllowed,
+                  },
+                ]}
+                onChange={onPermissionChange}
+              />
+            </span>
+          </Tooltip>
+          {projectControl}
         </div>
-        <span className="tooltip-button-wrapper"><button
-          type="button"
-          className="composer-model"
-          aria-label="切换模型"
-          aria-description={modelDescription}
-          aria-haspopup="dialog"
-          disabled={!modelSelectionReady}
-          onClick={onSelectModel}
-        >
-          <span className="composer-model-icon" aria-hidden="true">
-            <Cpu size={14} />
+        <div className="composer-caption-right">
+          {contextControl}
+          <span className="tooltip-button-wrapper">
+            <button
+              type="button"
+              className="composer-model"
+              aria-label="切换模型"
+              aria-description={modelDescription}
+              aria-haspopup="dialog"
+              disabled={!modelSelectionReady}
+              onClick={onSelectModel}
+            >
+              <span className="composer-model-icon" aria-hidden="true">
+                <Cpu size={14} />
+              </span>
+              <span className="composer-model-name">{model || "连接中…"}</span>
+              {thinking && <span className="composer-model-thinking">{thinking}</span>}
+              <ChevronDown className="composer-model-chevron" size={14} aria-hidden="true" />
+            </button>
           </span>
-          <span className="composer-model-name">{model || "连接中…"}</span>
-          {thinking && <span className="composer-model-thinking">{thinking}</span>}
-          <ChevronDown
-            className="composer-model-chevron"
-            size={14}
-            aria-hidden="true"
-          />
-        </button></span>
+        </div>
       </div>
     </div>
   );
@@ -440,4 +482,3 @@ function Attachment({
     </div>
   );
 }
-import { Tooltip } from "antd";
