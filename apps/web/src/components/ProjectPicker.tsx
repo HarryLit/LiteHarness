@@ -3,6 +3,7 @@ import { Dropdown, Tooltip } from "antd";
 import { Folder, FolderPlus, Lightbulb, Monitor, MoreHorizontal, Plus, X } from "lucide-react";
 import { api, type Project } from "../api";
 import Modal from "./Modal";
+import HostFilePicker from "./HostFilePicker";
 import ProjectFiles, { folderName, type ClientEnvironment } from "./ProjectFiles";
 
 export default function ProjectPicker({ project, onSave, environment }: {
@@ -19,6 +20,7 @@ export default function ProjectPicker({ project, onSave, environment }: {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [browsing, setBrowsing] = useState(false);
+  const [hostPicking, setHostPicking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   function edit(value: "new" | "edit" | "rename") {
     setMode(value); setName(value === "new" ? "" : project!.name); setError("");
@@ -26,7 +28,7 @@ export default function ProjectPicker({ project, onSave, environment }: {
   }
   function append(path: string) { setFolders((items) => items.includes(path) ? items : [...items, path]); setFolderInput(""); setManual(false); setError(""); }
   async function pick() {
-    if (!environment.native_picker) { setManual(true); return; }
+    if (!environment.native_picker) { setHostPicking(true); return; }
     setPicking(true); setError("");
     try { const result = await api<{ path: string | null }>("/api/folders/pick", { method: "POST" }); if (result.path) append(result.path); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "选择文件夹失败"); setManual(true); }
@@ -82,6 +84,10 @@ export default function ProjectPicker({ project, onSave, environment }: {
         <div className="modal-actions"><button type="button" className="secondary-button" disabled={saving || picking} onClick={close}>取消</button><button className="project-submit" disabled={saving || picking || !name.trim() || Boolean(folderInput.trim())}>{saving ? "保存中…" : mode === "new" ? "创建项目" : mode === "rename" ? "保存名称" : "保存更改"}</button></div>
       </form>
     </Modal>}
+    {hostPicking && <HostFilePicker mode="directory" onClose={() => setHostPicking(false)} onSelect={(path) => {
+      append(path);
+      setHostPicking(false);
+    }}/>}
     {browsing && project && <ProjectFiles project={project} onClose={() => setBrowsing(false)}/>}
   </>;
 }

@@ -2,7 +2,6 @@ import asyncio
 import io
 import json
 import logging
-import queue
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,10 +18,12 @@ from openai import APIError
 
 from apps.api.capability_settings import router as capability_settings_router
 from apps.api.client_environment import is_local_request, require_local
+from apps.api.host_file_picker import host_file_picker_router
 from apps.api.library_api import library_error, router as library_router
 from apps.api.memory_api import router as memory_router
 from apps.api.project_files import router as project_files_router
 from apps.api.runtime import AgentRuntime
+from apps.api.run_events import TERMINAL_EVENTS
 from apps.api.storage import now
 from apps.api.folder_picker import router as folder_picker_router, validate_folders
 from apps.api.model_selection import ModelChoice
@@ -100,6 +101,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
     app.include_router(memory_router)
     app.include_router(project_files_router)
     app.include_router(folder_picker_router)
+    app.include_router(host_file_picker_router(root))
     app.add_exception_handler(LibraryError, library_error)
     app.include_router(library_router)
 
@@ -411,6 +413,34 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
             raise HTTPException(404, "附件不存在。")
         return FileResponse(path)
 
+    def stream_run(request: Request, run, *, after=None):
+        async def events():
+            cursor = after
+            last_sent = time.monotonic()
+            while not await request.is_disconnected():
+                cursor, batch = await asyncio.to_thread(run.events.read, cursor)
+                if not batch and time.monotonic() - last_sent >= 10:
+                    yield "\n"
+                    last_sent = time.monotonic()
+                for event in batch:
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                    last_sent = time.monotonic()
+                    if event["type"] in TERMINAL_EVENTS:
+                        return
+
+        return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/threads/{thread_id}/runs/{run_id}/events")
+    def follow_run(thread_id: str, run_id: str, request: Request):
+        runtime = request.app.state.runtime
+        with runtime.lock:
+            run = runtime.runs.get(run_id)
+            if run is None or run.parent is not None or run.thread_id != thread_id:
+                raise HTTPException(404, "任务已结束或不存在。")
+        if run.local_client:
+            require_local(request)
+        return stream_run(request, run)
+
     @app.post("/api/chat")
     async def chat(
         request: Request,
@@ -477,23 +507,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
         if run is None:
             raise HTTPException(409, "该会话有任务正在执行，请先等待或停止任务。")
 
-        async def events():
-            try:
-                while True:
-                    if await request.is_disconnected():
-                        runtime.cancel(run.id)
-                        break
-                    try:
-                        event = await asyncio.to_thread(run.events.get, True, 0.5)
-                    except queue.Empty:
-                        continue
-                    yield json.dumps(event, ensure_ascii=False) + "\n"
-                    if event["type"] in {"done", "error", "cancelled"}:
-                        break
-            finally:
-                runtime.cancel(run.id)
-
-        return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+        return stream_run(request, run, after=0)
 
     web = root / "apps" / "web" / "dist"
     if (web / "index.html").is_file() and (web / "assets").is_dir():

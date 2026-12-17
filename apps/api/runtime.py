@@ -1,6 +1,5 @@
 import json
 import logging
-import queue
 import sqlite3
 import threading
 import time
@@ -22,6 +21,7 @@ from apps.api.attachments import AttachmentStore
 from apps.api.model_selection import ModelChoice, ModelRegistry
 from apps.api.usage_ledger import UsageLedger
 from apps.api.write_approvals import WriteApprovals
+from apps.api.run_events import RunEvents
 from apps.api.history import HistoryStore, prune_checkpoints
 from liteharness.memory import create_memory_tools
 from liteharness.memory_service import MemoryService
@@ -89,7 +89,7 @@ class Run:
     folders: list[str] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     stop: threading.Event = field(default_factory=threading.Event)
-    events: queue.Queue = field(default_factory=queue.Queue)
+    events: RunEvents = field(default_factory=RunEvents)
     worker: threading.Thread | None = None
     started_monotonic: float = field(default_factory=time.monotonic)
     client_ip: str | None = field(default=None, repr=False)
@@ -120,7 +120,7 @@ class Run:
 
     def emit(self, kind: str, **data) -> None:
         if self.parent is None:
-            self.events.put({"type": kind, **data})
+            self.events.publish({"type": kind, **data})
 
 
 class StopCallback(BaseCallbackHandler):
@@ -528,7 +528,7 @@ class AgentRuntime:
         graph = None
         interactive = None
         run.emit("start", run_id=run.id, thread_id=run.thread_id, project_id=run.project_id,
-                 run=self.store.run(run.id),
+                 run=self.store.run(run.id), message=serialize_message(message),
                  selection={"provider": run.choice.provider, "model": run.choice.model, "thinking": run.choice.thinking})
         try:
             self.archive_messages(run.thread_id, [message])

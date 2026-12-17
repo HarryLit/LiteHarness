@@ -1,0 +1,34 @@
+.host-picker-modal.modal { width: min(680px, calc(100vw - 28px)); }
+.host-picker { display: grid; gap: 12px; min-width: 0; font-size: 14px; }
+.host-picker-locations, .host-picker-breadcrumbs, .host-picker-breadcrumbs span,
+.host-picker-toolbar, .host-picker-search, .host-picker-entry, .host-picker-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.host-picker-locations { flex-wrap: wrap; max-height: 88px; overflow: auto; }
+.host-picker-locations button, .host-picker-breadcrumbs button, .host-picker-entry {
+  font: inherit;
+  background: transparent;
+  border-radius: 8px;
+  text-align: left;
+}
+.host-picker-locations button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; max-width: 100%; }
+.host-picker-locations button span, .host-picker-entry span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-picker button[aria-pressed="true"], .host-picker-entry:hover, .host-picker-breadcrumbs button:hover {
+  background: #eaf0f8;
+  color: #273e66;
+}
+.host-picker-toolbar { flex-wrap: wrap; min-width: 0; }
+.host-picker-breadcrumbs { flex: 1; min-width: 100px; overflow: auto; white-space: nowrap; }
+.host-picker-breadcrumbs button { padding: 5px 7px; }
+.host-picker-search { border: 1px solid #dbe2ed; border-radius: 10px; padding: 0 4px 0 9px; }
+.host-picker-search input { width: 110px; padding: 6px 0; border: 0; background: transparent; font: inherit; }
+.host-picker-list { height: min(320px, 42dvh); overflow: auto; border: 1px solid #dbe2ed; border-radius: 12px; padding: 5px; }
+.host-picker-list p { padding: 8px 12px; margin: 0; color: #59687c; }
+.host-picker-entry { width: 100%; padding: 9px 12px; }
+.host-picker-entry span { flex: 1; }
+.host-picker-entry svg, .host-picker-locations svg { flex-shrink: 0; }
+.host-picker-footer { justify-content: space-between; flex-wrap: wrap; }
+.host-picker-path { flex: 1; min-width: min(210px, 100%); color: #59687c; overflow-wrap: anywhere; }
+.host-picker-footer .modal-actions { margin: 0 0 0 auto; }

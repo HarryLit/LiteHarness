@@ -1,36 +1,26 @@
 """Conservative native-UI eligibility; forwarded headers can only restrict access."""
 
 import ipaddress
-import socket
 from urllib.parse import urlsplit
 
-import psutil
 from fastapi import Request, HTTPException
 
 
-def local_addresses():
-    result = {"127.0.0.1", "::1"}
-    for interfaces in psutil.net_if_addrs().values():
-        for item in interfaces:
-            if item.family in {socket.AF_INET, socket.AF_INET6}:
-                result.add(item.address.split("%", 1)[0])
-    return result
+LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
 
-def local_host(value, addresses):
-    value = value.strip().strip('"').strip("[]").split("%", 1)[0].lower()
+def is_loopback_peer(value):
     try:
-        address = ipaddress.ip_address(value)
+        address = ipaddress.ip_address(value.strip())
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
             address = address.ipv4_mapped
-        return address.is_loopback or str(address) in addresses
+        return address.is_loopback
     except ValueError:
-        return value in {"localhost", socket.gethostname().lower()}
+        return False
 
 
 def is_local_request(request: Request):
-    addresses = local_addresses()
-    if not request.client or not local_host(request.client.host, addresses):
+    if not request.client or not is_loopback_peer(request.client.host) or not request.headers.get("host"):
         return False
     if request.headers.get("sec-fetch-site") == "cross-site":
         return False
@@ -44,10 +34,10 @@ def is_local_request(request: Request):
                 host = urlsplit(item.strip() if "://" in item else "//" + item.strip()).hostname
             except ValueError:
                 return False
-            if not host or not local_host(host, addresses):
+            if host not in LOCAL_HOSTS:
                 return False
     for value in request.headers.get("x-forwarded-for", "").split(","):
-        if value.strip() and not local_host(value, addresses):
+        if value.strip() and not is_loopback_peer(value):
             return False
     forwarded = request.headers.get("forwarded", "")
     for entry in forwarded.split(","):
@@ -59,14 +49,14 @@ def is_local_request(request: Request):
                     value = value.split("]", 1)[0][1:]
                 elif value.count(":") == 1:
                     value = value.split(":", 1)[0]
-                if not local_host(value, addresses):
+                if not is_loopback_peer(value):
                     return False
             elif key.lower() == "host":
                 try:
                     host = urlsplit("//" + value.strip('"')).hostname
                 except ValueError:
                     return False
-                if not host or not local_host(host, addresses):
+                if host not in LOCAL_HOSTS:
                     return False
     return True
 

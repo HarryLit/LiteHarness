@@ -217,8 +217,39 @@ test("子 Agent 写入外部文件前在主会话等待授权", async ({ page })
   await expect(dialog).toContainText("子 Agent申请创建文件");
   await expect(dialog).toContainText("check.txt");
   await expect(page.getByText("文件已写入", { exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(dialog).toContainText("check.txt");
   await dialog.getByRole("button", { name: "允许本次" }).click();
   await expect(page.getByText("文件已写入", { exact: true })).toBeVisible();
+});
+
+test("刷新后接回同一轮长回复，关闭页面后仍可完成", async ({ page, request }) => {
+  let submissions = 0;
+  page.on("request", (outgoing) => {
+    if (outgoing.method() === "POST" && outgoing.url().endsWith("/api/chat")) submissions++;
+  });
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("长回复刷新恢复");
+  await input.press("Enter");
+  const firstChunk = page.getByText("第 1 段。", { exact: false });
+  await expect(firstChunk).toBeVisible();
+  const id = new URL(page.url()).searchParams.get("thread");
+  const resumed = page.waitForResponse((response) =>
+    response.ok() && response.url().includes(`/api/threads/${id}/runs/`) && response.url().endsWith("/events"),
+  );
+  await page.reload();
+  await resumed;
+  await expect(firstChunk).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "停止任务" })).toBeVisible();
+  await expect(page.getByText("第 15 段。", { exact: false })).toBeVisible();
+  await page.close();
+  await expect.poll(async () => {
+    const response = await request.get(`/api/threads/${id}/messages`);
+    const { thread, messages } = await response.json();
+    return thread.status === "complete" && messages.some((message: { content: string }) => message.content.includes("第 75 段。"));
+  }).toBe(true);
+  expect(submissions).toBe(1);
 });
 
 test("完全权限由子 Agent 继承，外部写入和命令无需弹窗", async ({ page }) => {

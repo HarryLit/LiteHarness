@@ -4,31 +4,71 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from fastapi import FastAPI
 from starlette.requests import Request
 
 from apps.api.client_environment import is_local_request
+from apps.api.host_file_picker import host_file_picker_router
 from apps.api.main import create_app
 from test_agent import scripted_model
 
 
 class ProjectFilesTests(unittest.TestCase):
+    def test_host_picker_lists_only_allowed_paths_and_returns_no_file_content(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace, shared = root / "workspace", root / "shared"
+            (workspace / "文档").mkdir(parents=True)
+            shared.mkdir()
+            (workspace / "readme.txt").write_text("private text", encoding="utf-8")
+            (root / ".env").write_text(f"HOST_FILE_PICKER_ROOTS='[\"{shared.as_posix()}\"]'\n", encoding="utf-8")
+            app = FastAPI()
+            with patch.dict("os.environ", {"HOST_FILE_PICKER_ROOTS": ""}):
+                app.include_router(host_file_picker_router(root))
+            self.assertEqual(TestClient(app).get("/api/host-file-picker/roots").json(),
+                             [{"id": 0, "name": "workspace", "path": str(workspace)}])
+            app = FastAPI()
+            with patch.dict("os.environ", {}, clear=True):
+                app.include_router(host_file_picker_router(root))
+            with TestClient(app, client=("203.0.113.20", 50000)) as client:
+                endpoint = "/api/host-file-picker"
+                self.assertEqual([item["path"] for item in client.get(endpoint + "/roots").json()],
+                                 [str(workspace), str(shared)])
+                listing = endpoint + "/directory"
+                params = {"root_id": 0}
+                self.assertEqual([entry["name"] for entry in client.get(listing, params=params).json()["entries"]], ["文档"])
+                result = client.get(listing, params={**params, "mode": "file", "query": "README"}).json()
+                self.assertEqual(result["entries"], [
+                    {"name": "readme.txt", "path": "readme.txt", "absolute_path": str(workspace / "readme.txt"), "kind": "file"},
+                ])
+                for path in ("../shared", str(shared)):
+                    self.assertEqual(client.get(listing, params={**params, "path": path}).status_code, 403)
+                self.assertEqual(client.get(listing, params={"root_id": 42}).status_code, 404)
+                try:
+                    (workspace / "outside").symlink_to(shared, target_is_directory=True)
+                except OSError:
+                    return
+                self.assertEqual(client.get(listing, params={**params, "path": "outside"}).status_code, 403)
+                self.assertEqual([entry["name"] for entry in client.get(listing, params=params).json()["entries"]], ["文档"])
+
     def test_local_remote_and_forwarded_detection(self):
         def check(peer, host="localhost:8000", **headers):
             values = {"host": host, **headers}
             request = Request({"type": "http", "client": (peer, 1234), "headers": [(k.encode(), v.encode()) for k, v in values.items()]})
             return is_local_request(request)
-        with patch("apps.api.client_environment.local_addresses", return_value={"127.0.0.1", "::1", "192.168.1.2"}):
-            self.assertTrue(check("127.0.0.1"))
-            self.assertTrue(check("::1", "[::1]:8000"))
-            self.assertTrue(check("192.168.1.2", "192.168.1.2:8000"))
-            self.assertFalse(check("192.168.1.3", "192.168.1.2:8000"))
-            self.assertFalse(check("127.0.0.1", **{"x-forwarded-for": "192.168.1.3, 127.0.0.1"}))
-            self.assertFalse(check("127.0.0.1", **{"forwarded": "for=192.168.1.3;proto=http"}))
-            self.assertFalse(check("127.0.0.1", **{"forwarded": "for=127.0.0.1;host=remote.example.com"}))
-            self.assertFalse(check("127.0.0.1", **{"x-forwarded-host": "remote.example.com"}))
-            self.assertFalse(check("127.0.0.1", origin="https://other.example.com"))
-            self.assertFalse(check("127.0.0.1", **{"sec-fetch-site": "cross-site"}))
-            self.assertFalse(check("127.0.0.1", "[invalid"))
+        self.assertTrue(check("127.0.0.1"))
+        self.assertTrue(check("127.0.0.1", "127.0.0.1:8000"))
+        self.assertTrue(check("::1"))
+        for host in ("", "[::1]:8000", "127.0.0.2:8000", "192.168.1.2:8000", "liteharness.test", "[invalid"):
+            with self.subTest(host=host):
+                self.assertFalse(check("127.0.0.1", host))
+        self.assertFalse(check("192.168.1.2", "localhost:8000"))
+        self.assertFalse(check("127.0.0.1", **{"x-forwarded-for": "192.168.1.3, 127.0.0.1"}))
+        self.assertFalse(check("127.0.0.1", **{"forwarded": "for=192.168.1.3;proto=http"}))
+        self.assertFalse(check("127.0.0.1", **{"forwarded": "for=127.0.0.1;host=remote.example.com"}))
+        self.assertFalse(check("127.0.0.1", **{"x-forwarded-host": "remote.example.com"}))
+        self.assertFalse(check("127.0.0.1", origin="https://other.example.com"))
+        self.assertFalse(check("127.0.0.1", **{"sec-fetch-site": "cross-site"}))
 
     def test_primary_folder_order_controls_native_open_and_rename_preserves_folders(self):
         with TemporaryDirectory() as directory, scripted_model([]) as (model, _):

@@ -63,8 +63,9 @@ test("远程菜单打开网页目录，支持子目录、预览下载和切换�
   await expect(dialog.getByRole("alert")).toContainText("不能访问项目文件夹之外");
 });
 
-test("手机远程创建项目可添加多个服务器路径并设置主要文件夹", async ({ page }, testInfo) => {
-  const a = testInfo.outputPath("mobile-source"), b = testInfo.outputPath("mobile-output");
+test("手机远程创建项目可浏览服务器并设置主要文件夹", async ({ page }, testInfo) => {
+  const [workspace] = await (await page.request.get("/api/host-file-picker/roots")).json();
+  const a = workspace.path + "/mobile-source", b = workspace.path + "/mobile-source/mobile-output";
   await mkdir(a, { recursive: true }); await mkdir(b, { recursive: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/files/environment", route => route.fulfill({ json: { access: "remote", native_open: false, native_picker: false, host_label: "服务器" } }));
@@ -77,11 +78,16 @@ test("手机远程创建项目可添加多个服务器路径并设置主要文�
   await expect(dialog.getByText("服务器", { exact: true })).toBeVisible();
   await dialog.getByLabel("项目名称", { exact: true }).fill("手机目录项目");
   await dialog.getByRole("button", { name: "添加", exact: true }).click();
-  await dialog.getByLabel("服务器文件夹路径", { exact: true }).fill(a);
-  await dialog.getByRole("button", { name: "添加路径", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "选择服务器文件夹", exact: true });
+  await picker.getByRole("button", { name: "mobile-source", exact: true }).click();
+  await picker.getByRole("button", { name: "选择此文件夹", exact: true }).click();
   await dialog.getByRole("button", { name: "添加文件夹", exact: true }).click();
-  await dialog.getByLabel("服务器文件夹路径", { exact: true }).fill(b);
-  await dialog.getByRole("button", { name: "添加路径", exact: true }).click();
+  await picker.getByRole("button", { name: "mobile-source", exact: true }).click();
+  await picker.getByRole("button", { name: "mobile-output", exact: true }).click();
+  await picker.getByRole("button", { name: "上一级", exact: true }).click();
+  await picker.getByRole("button", { name: "mobile-output", exact: true }).click();
+  await expect(picker.getByText(/mobile-source[\\/]mobile-output$/)).toBeVisible();
+  await picker.getByRole("button", { name: "选择此文件夹", exact: true }).click();
   await dialog.getByRole("button", { name: "设为主要", exact: true }).click();
   await expect(dialog.locator(".project-source-row").first()).toContainText("mobile-output");
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -89,6 +95,7 @@ test("手机远程创建项目可添加多个服务器路径并设置主要文�
   await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   const projects = await (await page.request.get("/api/projects")).json();
-  expect(projects.find((p: {name:string}) => p.name === "手机目录项目").folders).toEqual([b, a]);
+  expect(projects.find((p: {name:string}) => p.name === "手机目录项目").folders.map((path: string) => path.replaceAll("\\", "/")))
+    .toEqual([b.replaceAll("\\", "/"), a.replaceAll("\\", "/")]);
   expect(nativePicker).toBe(0);
 });

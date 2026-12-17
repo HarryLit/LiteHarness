@@ -100,6 +100,8 @@ export type RunEvent = {
   text?: string;
   thinking?: string;
   message?: Message | string;
+  messages?: Message[];
+  replaced_ids?: string[];
   replace_id?: string;
   run?: RunTiming;
 };

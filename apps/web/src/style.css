@@ -2438,6 +2438,11 @@ button.compact-record-button:hover { background: #e7ecf3; color: #35435b; }
 /* The conversation owns a fixed project and folder scope after its first request. */
 .composer-caption-left { display:flex; align-items:center; gap:14px; min-width:0; flex-wrap:wrap; }
 .composer-permission { min-width: 106px; }
+.composer-caption .composer-permission.ant-select:has(input:focus-visible) {
+  outline: 2px solid #888b91;
+  outline-offset: 2px;
+}
+.composer-caption .composer-permission.ant-select-open:has(input:focus-visible) { outline: none; }
 .composer-permission-label { display: inline-flex; align-items: center; gap: 6px; }
 .composer-permission .composer-permission-label { color: var(--composer-label-color); }
 .composer-permission-warning { color: #a66d00; }

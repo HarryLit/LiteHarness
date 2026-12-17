@@ -141,7 +141,7 @@ export function useChat() {
     return items;
   }
 
-  async function loadHistory(id: string) {
+  async function loadHistory(id: string, { follow = false } = {}) {
     const version = versions.current[id] ?? 0;
     const metadata = metadataVersion.current;
     const result = await api<{ thread: Thread; messages: Message[]; next_before: number | null }>(
@@ -157,6 +157,7 @@ export function useChat() {
         previous.map((thread) => (thread.id === id ? result.thread : thread)),
       );
     }
+    if (follow && selectedRef.current === id) void followActiveRun(result.thread);
   }
 
   async function loadWindow(messageId: string) {
@@ -256,7 +257,7 @@ export function useChat() {
     if (!id) { setHistoryLoading(null); return; }
     setHistoryLoading(id);
     try {
-      await loadHistory(id);
+      await loadHistory(id, { follow: true });
     } catch (failure) {
       if (selectedRef.current === id)
         setError(failure instanceof Error ? failure.message : "加载会话失败。");
@@ -337,13 +338,64 @@ export function useChat() {
       void refreshThreads().catch(() => undefined);
       const id = selectedRef.current;
       if (id && !requests.current.has(id))
-        void loadHistory(id).catch(() => undefined);
+        void loadHistory(id, { follow: true }).catch(() => undefined);
     }, 1500);
     return () => clearInterval(interval);
   }, [threads.some(isActive)]);
 
-  function receive(event: RunEvent, id: string) {
+  async function followActiveRun(thread: Thread) {
+    const id = thread.id;
+    const runId = thread.active_run_id;
+    if (!runId || requests.current.has(id)) return;
+    const controller = new AbortController();
+    requests.current.set(id, controller);
+    try {
+      const response = await fetch(
+        `/api/threads/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/events`,
+        { signal: controller.signal },
+      );
+      if (response.status !== 404) await consumeEvents(response, (event) => receive(event, id));
+    } catch {
+      // When the connection returns, the active-run poll attaches again.
+    } finally {
+      requests.current.delete(id);
+      setRuns((previous) => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+      if (!controller.signal.aborted) await loadHistory(id).catch(() => undefined);
+    }
+  }
+
+  function receive(event: RunEvent, id: string, optimisticId?: string) {
     if (event.type === "message" && selectedRef.current === id) void refreshContext().catch(() => undefined);
+    if (event.type === "snapshot" && event.messages) {
+      const incoming = event.messages;
+      const replaced = new Set([...incoming.map((message) => message.id), ...(event.replaced_ids ?? []), optimisticId]);
+      const run = event.run;
+      setCache((previous) => ({
+        ...previous,
+        [id]: [...(previous[id] ?? []).filter((message) =>
+          !replaced.has(message.id) && !message.id.startsWith(`stream-${event.run_id}-`),
+        ), ...incoming.map((message) => message.role === "user" && run ? { ...message, run } : message)],
+      }));
+      if (event.run_id) setRuns((previous) => ({
+        ...previous,
+        [id]: { id: event.run_id!, stopping: previous[id]?.stopping ?? run?.status === "stopping" },
+      }));
+      return;
+    }
+    if (event.type === "start" && typeof event.message === "object") {
+      const user = event.message;
+      setCache((previous) => {
+        const messages = previous[id] ?? [];
+        if (messages.some((message) => message.id === user.id)) return previous;
+        const index = messages.findIndex((message) => message.id === optimisticId);
+        return { ...previous, [id]: index < 0 ? [...messages, user] :
+          messages.map((message, position) => position === index ? user : message) };
+      });
+    }
     if (event.run) {
       const run = event.run;
       setCache((previous) => {
@@ -513,7 +565,7 @@ export function useChat() {
         signal: controller.signal,
       });
       accepted = response.ok;
-      await consumeEvents(response, (event) => receive(event, id!));
+      await consumeEvents(response, (event) => receive(event, id!, user.id));
       if (selectedRef.current !== id)
         setUnread((previous) => [...new Set([...previous, id!])]);
     } catch (failure) {
@@ -544,7 +596,7 @@ export function useChat() {
           delete next[id!];
           return next;
         });
-        await loadHistory(id).catch(() => undefined);
+        await loadHistory(id, { follow: true }).catch(() => undefined);
       }
       await refreshThreads().catch(() => undefined);
     }
