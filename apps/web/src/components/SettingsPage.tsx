@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useLocation } from "react-router";
 import { Select, Tooltip } from "antd";
 import {
   Brain,
@@ -35,12 +36,7 @@ export default function SettingsPage({
   onUpdated: () => void;
   projects?: Project[];
 }) {
-  const [tab, setTab] = useState(location.hash);
-  useEffect(() => {
-    const update = () => setTab(location.hash);
-    window.addEventListener("hashchange", update);
-    return () => window.removeEventListener("hashchange", update);
-  }, []);
+  const tab = useLocation().pathname;
   const [memories, setMemories] = useState<Memory[]>([]);
   const [projectId, setProjectId] = useState("");
   const projectOptions = projects.filter((p) => p.id !== "default").map((p) => ({ value: p.id, label: p.name }));
@@ -171,7 +167,7 @@ export default function SettingsPage({
     [memory.key, memory.content, memory.id, ...(memory.sources ?? []).map((source) => source.original_text)]
       .some((value) => value?.toLocaleLowerCase().includes(needle)),
   );
-  if (tab === "#/settings/skills" || tab === "#/settings/mcp")
+  if (tab === "/settings/skills" || tab === "/settings/mcp")
     return (
       <section className="settings-page" aria-label="设置">
         <div className="settings-layout">

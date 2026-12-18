@@ -1,7 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { ContextUsage } from "../api";
-import { formatTokens } from "../formatTokens";
 import ContextRing from "./ContextRing";
 
 export default function ContextControl({ usage, open, onOpenChange, disabled, children }: {
@@ -32,7 +31,7 @@ export default function ContextControl({ usage, open, onOpenChange, disabled, ch
       aria-label="上下文管理" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? "context-popup" : undefined}
       disabled={disabled} onClick={() => onOpenChange(!open)}>
       <ContextRing percent={percent} />
-      <span>已使用 {usage ? formatTokens(usage.input_tokens_estimate) : "—"} tok / {usage?.context_window ? `${formatTokens(usage.context_window)} tok` : usage ? "未配置" : "加载中…"}</span>
+      <span>{percent !== null ? `${percent.toFixed(1)}%` : usage ? "未配置" : "加载中…"}</span>
     </button>
     {open && <section ref={popup} id="context-popup" className="context-popup" role="dialog" aria-labelledby="context-popup-title">
       <div className="context-popup-heading"><h2 id="context-popup-title">上下文管理</h2>

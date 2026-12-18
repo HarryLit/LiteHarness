@@ -94,6 +94,7 @@ class Run:
     started_monotonic: float = field(default_factory=time.monotonic)
     client_ip: str | None = field(default=None, repr=False)
     local_client: bool = False
+    remote_operator: bool = False
     full_access: bool = False
     parent: "Run | None" = field(default=None, repr=False)
     layer: int = 1
@@ -104,12 +105,16 @@ class Run:
     result: dict = field(default_factory=dict)
     approvals: WriteApprovals = field(default_factory=WriteApprovals)
 
+    @property
+    def approval_enabled(self) -> bool:
+        return self.local_client or self.remote_operator
+
     def approve(self, operation, target, *, command=None):
         root = self
         while root.parent is not None:
             root = root.parent
-        if not root.local_client:
-            raise ValueError("此操作需要在本机界面授权。")
+        if not root.approval_enabled:
+            raise ValueError("此操作需要本机授权或远程操作员登录。")
         root.approvals.ask(operation, target, child=self is not root, stopped=self.stopped, command=command)
 
     def stopped(self):
@@ -400,11 +405,12 @@ class AgentRuntime:
     def start(self, thread_id: str, message: HumanMessage, *, choice: ModelChoice | None = None,
               started_at: str | None = None, started_monotonic: float | None = None,
               client_ip: str | None = None, local_client: bool = False, parent: Run | None = None,
-              full_access: bool = False) -> Run | None:
+              full_access: bool = False, remote_operator: bool = False) -> Run | None:
         selected = choice or self.registry.default
         run = Run(thread_id, parent.model if parent else self.selected_model(selected), selected,
                   client_ip=client_ip, local_client=local_client, parent=parent,
-                  full_access=parent.full_access if parent else local_client and full_access)
+                  remote_operator=parent.remote_operator if parent else remote_operator,
+                  full_access=parent.full_access if parent else (local_client or remote_operator) and full_access)
         if parent:
             run.budget = parent.budget
             run.root_run_id = parent.root_run_id or parent.id
@@ -490,7 +496,7 @@ class AgentRuntime:
         def prepare(messages):
             messages = hide_previous_searches(messages, {"search_library", "search_memory"})
             values = self.prepare_context(messages, run.project_id, run.folders, core,
-                                          external_write=run.local_client, full_access=run.full_access)
+                                          external_write=run.approval_enabled, full_access=run.full_access)
             return interactive.prepare(self.attachments.resolve(values))
 
         def publish_plan(steps):

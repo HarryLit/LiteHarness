@@ -1,4 +1,5 @@
 import { ArrowLeft, Brain, BookOpen, Plug } from "lucide-react";
+import { Link } from "react-router";
 
 export default function SettingsNavigation({
   onBack,
@@ -14,20 +15,20 @@ export default function SettingsNavigation({
         返回
       </button>
       {[
-        ["#/settings", "长期记忆", Brain],
-        ["#/settings/skills", "Skills", BookOpen],
-        ["#/settings/mcp", "MCP", Plug],
+        ["/settings", "长期记忆", Brain],
+        ["/settings/skills", "Skills", BookOpen],
+        ["/settings/mcp", "MCP", Plug],
       ].map(([href, label, Icon]) => {
         const Component = Icon as typeof Brain;
         return (
-          <a
+          <Link
             key={String(href)}
-            href={String(href)}
+            to={String(href)}
             aria-current={tab === href ? "page" : undefined}
           >
             <Component size={17} />
             {String(label)}
-          </a>
+          </Link>
         );
       })}
     </nav>

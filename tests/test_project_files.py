@@ -1,6 +1,8 @@
 import unittest
+import base64
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -10,10 +12,67 @@ from starlette.requests import Request
 from apps.api.client_environment import is_local_request
 from apps.api.host_file_picker import host_file_picker_router
 from apps.api.main import create_app
+from apps.api.write_approvals import PendingApproval, WriteApprovals
 from test_agent import scripted_model
 
 
 class ProjectFilesTests(unittest.TestCase):
+    def test_remote_approval_test_mode_allows_http_approval_without_full_access(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            with patch.dict("os.environ", {"LITEHARNESS_REMOTE_APPROVAL_TEST_MODE": "1",
+                                           "LITEHARNESS_REMOTE_PASSWORD": "test-password"}):
+                app = create_app(root, model=model)
+            with TestClient(app, base_url="http://liteharness.test", client=("203.0.113.20", 50000)) as client:
+                health = client.get("/api/health").json()
+                self.assertTrue(health["write_approvals_allowed"])
+                self.assertFalse(health["full_access_allowed"])
+                self.assertEqual(client.post("/api/chat", data={
+                    "thread_id": "unused", "message": "test", "permission_mode": "full_access",
+                }).status_code, 403)
+                pending = PendingApproval("创建文件", root / "test.txt", False, None)
+                approvals = WriteApprovals()
+                approvals.pending[pending.id] = pending
+                app.state.runtime.runs["test"] = SimpleNamespace(
+                    parent=None, local_client=False, approval_enabled=True, stopped=lambda: False, approvals=approvals,
+                )
+                try:
+                    endpoint = "/api/runs/test/write-approvals"
+                    self.assertEqual(client.get(endpoint).json(), [pending.public()])
+                    decision = endpoint + "/" + pending.id
+                    self.assertEqual(client.post(decision, headers={"Sec-Fetch-Site": "cross-site"},
+                                                 json={"decision": "once"}).status_code, 403)
+                    self.assertEqual(client.post(decision, json={"decision": "once"}).status_code, 200)
+                    self.assertEqual(pending.decision, "once")
+                finally:
+                    app.state.runtime.runs.pop("test")
+
+    def test_remote_operator_can_review_and_approve_a_run_over_https(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            with patch.dict("os.environ", {"LITEHARNESS_REMOTE_PASSWORD": "test-password"}):
+                app = create_app(root, model=model)
+            auth = {"Authorization": "Basic " + base64.b64encode(b"operator:test-password").decode()}
+            with TestClient(app, base_url="https://liteharness.test", client=("203.0.113.20", 50000)) as client:
+                pending = PendingApproval("创建文件", root / "test.txt", False, None)
+                approvals = WriteApprovals()
+                approvals.pending[pending.id] = pending
+                app.state.runtime.runs["test"] = SimpleNamespace(
+                    parent=None, local_client=False, approval_enabled=True, stopped=lambda: False, approvals=approvals,
+                )
+                endpoint = "/api/runs/test/write-approvals"
+                decision = endpoint + "/" + pending.id
+                self.assertEqual(client.get(endpoint).status_code, 401)
+                self.assertEqual(client.post(decision, json={"decision": "once"}).status_code, 401)
+                self.assertEqual(client.get("http://liteharness.test" + endpoint, headers=auth).status_code, 403)
+                self.assertTrue(client.get("/api/health", headers=auth).json()["full_access_allowed"])
+                self.assertEqual(client.get(endpoint, headers=auth).json(), [pending.public()])
+                self.assertEqual(client.post(decision, headers={**auth, "Sec-Fetch-Site": "cross-site"},
+                                             json={"decision": "once"}).status_code, 403)
+                self.assertEqual(client.post(decision, headers=auth, json={"decision": "once"}).status_code, 200)
+                self.assertEqual(pending.decision, "once")
+                app.state.runtime.runs.pop("test")
+
     def test_host_picker_lists_only_allowed_paths_and_returns_no_file_content(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

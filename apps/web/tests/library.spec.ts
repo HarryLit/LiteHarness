@@ -217,6 +217,9 @@ test("上传时选择项目、修改归属并限定检索范围", async ({ page,
 
 
 test("上传确认可增删文件、填写备注，已上传备注可修改并恢复", async ({ page, request }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window.crypto, "randomUUID", { value: undefined });
+  });
   const names = ["备注保留.md", "备注移除.txt", "备注新增.txt", "备注取消.txt"];
   const file = (name: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from(`备注验收正文 ${name}`) });
   try {

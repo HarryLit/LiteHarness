@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { FileText, Plus, X } from "lucide-react";
+import { createClientId } from "../clientId";
 import Modal from "./Modal";
 
 export type PendingLibraryFile = { file: File; note: string };
@@ -19,7 +20,7 @@ export default function LibraryUploadDialog({ files, projectName, busy, onUpload
   onUpload: (files: PendingLibraryFile[]) => Promise<LibraryUploadResult[]>;
   onClose: () => void;
 }) {
-  const [items, setItems] = useState(() => files.map((file) => ({ id: crypto.randomUUID(), file, note: "", error: "" })));
+  const [items, setItems] = useState(() => files.map((file) => ({ id: createClientId(), file, note: "", error: "" })));
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const tooMany = items.length > 20;
@@ -44,7 +45,7 @@ export default function LibraryUploadDialog({ files, projectName, busy, onUpload
       <button className="secondary-button" disabled={busy} onClick={() => input.current?.click()}><Plus size={16} />继续添加</button>
       <input ref={input} hidden type="file" multiple accept=".txt,.md,.markdown,.pdf,.docx" aria-label="继续选择资料文件" onChange={(event) => {
         const added = Array.from(event.currentTarget.files ?? []);
-        setItems((previous) => [...previous, ...added.map((file) => ({ id: crypto.randomUUID(), file, note: "", error: "" }))]);
+        setItems((previous) => [...previous, ...added.map((file) => ({ id: createClientId(), file, note: "", error: "" }))]);
         event.currentTarget.value = "";
       }} />
     </div>

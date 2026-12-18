@@ -51,7 +51,11 @@ npm run dev:web
 
 远程 Web 创建或编辑项目时，点击「添加文件夹」可浏览后端主机的目录。默认开放 LiteHarness 的 `workspace`。如需浏览更多位置，在后端 `.env` 中将 `HOST_FILE_PICKER_ROOTS` 设为绝对路径的 JSON 数组，然后重启后端。例如 WSL 可填写 `["/mnt/f/projects"]`，Windows 可填写 `["F:/projects"]`。这些目录的文件名和子目录对能访问此 Web 服务的用户可见。
 
-Web 输入框下方可切换工具权限。默认「工作空间」会询问外部文件写入和命令执行。只有从回环连接通过 `localhost` 或 `127.0.0.1` 访问才可选「完全权限」。本地文件和命令工具可直接执行，刷新页面后恢复默认。
+Web 输入框下方可切换工具权限。默认「工作空间」会询问外部文件写入和命令执行。本机访问和已登录的远程操作员可在 Web 上审批及选择「完全权限」，权限模式在刷新后恢复默认。
+
+远程审批需要为 Web 配置 HTTPS，并在后端 `.env` 设置 `LITEHARNESS_REMOTE_PASSWORD` 后重启。浏览器登录用户名是 `operator`。如通过反向代理终止 TLS，应保留公网请求的 Host，并通过受信任的代理传递 HTTPS 协议。系统桌面或浏览器控制仍依赖后端主机的对应环境。
+
+在隔离的测试实例可设置 `LITEHARNESS_REMOTE_APPROVAL_TEST_MODE=1` 并重启，允许远程通过 HTTP 免登录审批。此模式保留「工作空间」的逐次审批，远程「完全权限」只在正常认证模式下开放。测试开关默认关闭。
 
 后端运行期间，刷新或关闭网页后任务会继续。重新进入对话可接着查看输出，点击「停止任务」可取消本轮。见 [Web 任务与流式重连方案](docs/Web任务与流式重连方案.md)。
 
@@ -60,6 +64,12 @@ Web 输入框下方可切换工具权限。默认「工作空间」会询问外�
 ```powershell
 .\.venv\Scripts\python.exe .\apps\cli\main.py
 ```
+
+## 构建部署包
+
+在 Windows 仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_release.ps1`。输出在 `dist/release`，包括核心 wheel、API wheel、Web 静态归档和依赖锁文件。
+
+在 Linux 或 WSL 的虚拟环境安装 wheel 和依赖锁文件，将 Web 归档解压到独立目录。启动 `python -m uvicorn apps.api.main:app` 时，设置 `LITEHARNESS_STATE_DIR` 指向保存 `.env`、数据、工作区、Skills 和自定义命令的目录，设置 `LITEHARNESS_WEB_DIR` 指向解压后的 Web 目录。
 
 ## 斜杠命令
 

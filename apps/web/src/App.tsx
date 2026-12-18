@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useMatch, useNavigate } from "react-router";
 import {
   ArrowUpRight,
   Check,
@@ -59,9 +60,10 @@ export default function App() {
   const selectedModel = chat.catalog?.providers
     .find((provider) => provider.id === chat.selection?.provider)
     ?.models.find((model) => model.id === chat.selection?.model);
-  const [sectionHash, setSectionHash] = useState(() => location.hash);
-  const settingsOpen = /^#\/settings(?:\/|$)/.test(sectionHash);
-  const libraryOpen = /^#\/libraries(?:\/|$)/.test(sectionHash);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const settingsOpen = useMatch("/settings/*") !== null;
+  const libraryOpen = useMatch("/libraries/*") !== null;
   const panelOpen = settingsOpen || libraryOpen;
   const scroll = useConversationScroll(chat.selected, chat.messages, !panelOpen);
   const olderAnchor = useRef<{ thread: string; messages: Message[]; element: Element | null; top: number } | null>(null);
@@ -102,6 +104,8 @@ export default function App() {
   }, [chat.selected, chat.activeProjectId, chat.selection?.provider, chat.selection?.model, chat.selection?.thinking]);
   useEffect(() => () => { commandRequest.current?.abort(); commandRequest.current = null; }, [commandScope]);
   const [renameTarget, setRenameTarget] = useState<Thread | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Thread | null>(null);
+  const [deletingThread, setDeletingThread] = useState(false);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [renameError, setRenameError] = useState("");
@@ -187,14 +191,16 @@ export default function App() {
     } else if (!await chat.loadWindow(id) && navigationTarget.current === target) navigationTarget.current = null;
   }
 
-  useEffect(() => {
-    const update = () => { setSectionHash(location.hash); setDrawer(false); setContextOpen(false); };
-    window.addEventListener("hashchange", update);
-    return () => window.removeEventListener("hashchange", update);
-  }, []);
-  function openSettings() { scroll.pause(); setDrawer(false); location.hash = "/settings"; }
-  function openLibrary() { scroll.pause(); setDrawer(false); location.hash = "/libraries"; }
-  function backToChat() { location.hash = ""; }
+  useEffect(() => { setDrawer(false); setContextOpen(false); }, [location.pathname]);
+  function openSettings() { scroll.pause(); setDrawer(false); void navigate("/settings"); }
+  function openLibrary() { scroll.pause(); setDrawer(false); void navigate("/libraries"); }
+  function backToChat() {
+    let thread = chat.selected;
+    if (chat.loading && !thread) {
+      try { thread = localStorage.getItem("liteharness.thread"); } catch { /* 使用当前页面状态。 */ }
+    }
+    void navigate(thread ? `/chat/${encodeURIComponent(thread)}` : "/chat/new");
+  }
   useLayoutEffect(() => {
     if (panelOpen) { scroll.pause(); scroll.viewport.current?.scrollTo({ top: 0 }); }
   }, [panelOpen]);
@@ -232,7 +238,6 @@ export default function App() {
   }, [menuOpen]);
 
   function newChat() {
-    backToChat();
     void chat.selectProject("default");
     setDrawer(false);
     scroll.resume();
@@ -312,7 +317,6 @@ export default function App() {
     }
   }
   function select(id: string) {
-    backToChat();
     void chat.selectThread(id);
     setDrawer(false);
     if (!mobile) requestAnimationFrame(() => input.current?.focus());
@@ -376,7 +380,7 @@ export default function App() {
       messages
         .map(
           (message) =>
-            `## ${message.role === "user" ? "用户" : message.role === "tool" ? `工具 ${message.name}` : message.role === "compact" ? "compact 已经压缩" : "LiteHarness"}\n\n${message.content}${message.images.map((src, index) => `\n\n![图片 ${index + 1}](${new URL(src, location.origin).href})`).join("")}`,
+            `## ${message.role === "user" ? "用户" : message.role === "tool" ? `工具 ${message.name}` : message.role === "compact" ? "compact 已经压缩" : "LiteHarness"}\n\n${message.content}${message.images.map((src, index) => `\n\n![图片 ${index + 1}](${new URL(src, window.location.origin).href})`).join("")}`,
         )
         .join("\n\n---\n\n");
     const url = URL.createObjectURL(
@@ -391,7 +395,7 @@ export default function App() {
   }
   const sidebarProps = {
     projects: chat.projects,
-    onProject: (value: string) => { backToChat(); void chat.selectProject(value); setDrawer(false); scroll.resume(); requestAnimationFrame(() => input.current?.focus()); },
+    onProject: (value: string) => { void chat.selectProject(value); setDrawer(false); scroll.resume(); requestAnimationFrame(() => input.current?.focus()); },
     onSaveProject: chat.saveProject,
     threads: chat.threads,
     selected: panelOpen ? null : chat.selected,
@@ -403,15 +407,7 @@ export default function App() {
     onSelect: select,
     onNew: newChat,
     onRename: openRename,
-    onDelete: async (thread: Thread) => {
-      if (!window.confirm(`确定删除会话「${thread.title}」？此操作无法撤销。`)) return;
-      try {
-        await chat.deleteThread(thread.id);
-        setNotice("会话已删除");
-      } catch (failure) {
-        setNotice(failure instanceof Error ? failure.message : "删除失败，请重试。");
-      }
-    },
+    onDelete: (thread: Thread) => setDeleteTarget(thread),
     onSettings: openSettings,
     settingsActive: settingsOpen,
     onLibraries: () => openLibrary(),
@@ -752,7 +748,7 @@ export default function App() {
           onImage={setImage}
           onError={chat.setError}
         />
-        {chat.approvalRunId && <WriteApproval key={chat.approvalRunId} runId={chat.approvalRunId} />}
+        {chat.writeApprovalsAllowed && chat.approvalRunId && <WriteApproval key={chat.approvalRunId} runId={chat.approvalRunId} />}
         {commandHelp && <Modal title="斜杠命令" onClose={() => setCommandHelp(false)}>
           <dl className="slash-help">{commands.map((command) => <div key={command.name}>
             <dt>{command.usage}</dt><dd>{command.description}</dd>
@@ -800,6 +796,25 @@ export default function App() {
           </a>
         </Modal>
       )}
+      {deleteTarget && <Modal title="删除会话" onClose={() => { if (!deletingThread) setDeleteTarget(null); }}>
+        <p>确定删除会话「{deleteTarget.title}」？此操作无法撤销。</p>
+        <div className="modal-actions">
+          <button type="button" className="secondary-button" disabled={deletingThread} onClick={() => setDeleteTarget(null)}>取消</button>
+          <button type="button" className="primary-button" disabled={deletingThread} onClick={async () => {
+            setDeletingThread(true);
+            try {
+              await chat.deleteThread(deleteTarget.id);
+              setDeleteTarget(null);
+              setNotice("会话已删除");
+            } catch (failure) {
+              setDeleteTarget(null);
+              setNotice(failure instanceof Error ? failure.message : "删除失败，请重试。");
+            } finally {
+              setDeletingThread(false);
+            }
+          }}>{deletingThread ? "删除中…" : "确认删除"}</button>
+        </div>
+      </Modal>}
       {renameTarget && (
         <Modal
           title="重命名会话"

@@ -17,6 +17,8 @@ test("上下文数据在会话初始化时加载，打开面板不会重新请�
   const popup = page.getByRole("dialog", { name: "上下文管理" });
   await expect(popup.locator(".context-overview")).toBeVisible();
   await expect(popup.getByText("正在加载用量…")).toHaveCount(0);
+  await popup.locator("summary").filter({ hasText: "统计与设置说明" }).click();
+  await expect(popup.locator('dt:text-is("API 请求 / 图片") + dd')).toHaveText("0 / 0");
   await trigger.click();
   await trigger.click();
   await expect(popup.locator(".context-overview")).toBeVisible();
@@ -54,7 +56,7 @@ test("上下文设置与主动摘要", async ({ page }, testInfo) => {
   await expect(slider).toHaveAttribute("aria-valuenow", "12288");
   await expect(outputSlider).toHaveAttribute("aria-valuenow", "8192");
   const trigger = page.getByRole("button", { name: "上下文管理", exact: true });
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 12K tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   const box = await trigger.boundingBox();
   const composer = await page.locator("form.composer").boundingBox();
   expect(box!.y).toBeGreaterThan(composer!.y + composer!.height);
@@ -126,7 +128,7 @@ test("手机上下文弹窗将未知缓存按未命中展示，点击外部关�
   await expect(page.getByText("已收到，手机上下文验证", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "发送消息", exact: true })).toBeVisible();
   const trigger = page.getByRole("button", { name: "上下文管理", exact: true });
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 1M tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   await trigger.click();
   const popup = page.getByRole("dialog", { name: "上下文管理", exact: true });
   await expect(popup.locator(".context-cache-summary").getByText("0.0%", { exact: true })).toBeVisible();
@@ -138,7 +140,7 @@ test("手机上下文弹窗将未知缓存按未命中展示，点击外部关�
   await expect(popup).toHaveCount(0);
   cached = null;
   await page.reload();
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 1M tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   await trigger.click();
   await expect(popup.locator(".context-cache-summary")).toContainText("0.0%");
   await popup.locator("summary").filter({ hasText: "请求明细" }).click();
@@ -171,10 +173,12 @@ test("用量圆环按占比显示，超出窗口时圆环封顶", async ({ page 
   await page.goto("/");
   const trigger = page.getByRole("button", { name: "上下文管理", exact: true });
   await expect(trigger.locator(".context-ring-fill")).toHaveAttribute("stroke-dasharray", "25 100");
+  await expect(trigger).toHaveText("25.0%");
   ratio = 1.25;
   await page.reload();
   await expect(trigger.locator(".context-ring-fill")).toHaveAttribute("stroke-dasharray", "100 100");
   await expect(trigger).toHaveClass(/over-window/);
+  await expect(trigger).toHaveText("125.0%");
 });
 
 test("新会话默认上限、滑块末档合并与恢复默认", async ({ page }, testInfo) => {
@@ -188,7 +192,7 @@ test("新会话默认上限、滑块末档合并与恢复默认", async ({ page 
   await page.getByRole("radio", { name: /GPT-6.2 Sol/ }).check();
   await page.getByRole("button", { name: "应用", exact: true }).click();
   const trigger = page.getByRole("button", { name: "上下文管理", exact: true });
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 1.001M tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   await trigger.click();
   const popup = page.getByRole("dialog", { name: "上下文管理" });
   const slider = popup.getByRole("slider", { name: /上下文窗口/ });
@@ -220,13 +224,13 @@ test("新会话默认上限、滑块末档合并与恢复默认", async ({ page 
   await expect(outputSlider).toHaveAttribute("aria-valuenow", "4096");
   await popup.getByRole("button", { name: "保存窗口设置" }).click();
   await expect(popup.getByText("模型窗口设置已保存。", { exact: true })).toBeVisible();
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 8K tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   await slider.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("context-window-slider.png") });
   await page.reload();
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 8K tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   await trigger.click();
   await popup.getByRole("button", { name: "恢复模型默认" }).click();
-  await expect(trigger).toHaveText(/已使用 [\d.]+[KM] tok \/ 1.001M tok/);
+  await expect(trigger).toHaveText(/[\d.]+%/);
   await expect(outputSlider).toHaveAttribute("aria-valuenow", "128000");
 });

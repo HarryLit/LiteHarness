@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,6 +23,7 @@ from apps.api.host_file_picker import host_file_picker_router
 from apps.api.library_api import library_error, router as library_router
 from apps.api.memory_api import router as memory_router
 from apps.api.project_files import router as project_files_router
+from apps.api.remote_operator import can_approve_remotely, install_remote_operator_auth, is_remote_operator
 from apps.api.runtime import AgentRuntime
 from apps.api.run_events import TERMINAL_EVENTS
 from apps.api.storage import now
@@ -75,7 +77,7 @@ class WriteDecision(BaseModel):
     decision: Literal["once", "directory", "deny"]
 
 
-def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) -> FastAPI:
+def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, web_dir: Path | None = None) -> FastAPI:
     root = root or Path(__file__).resolve().parents[2]
 
     @asynccontextmanager
@@ -97,6 +99,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
             handler.close()
 
     app = FastAPI(title="LiteHarness API", lifespan=lifespan)
+    install_remote_operator_auth(app, root)
     app.include_router(capability_settings_router(root))
     app.include_router(memory_router)
     app.include_router(project_files_router)
@@ -106,12 +109,16 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
     app.include_router(library_router)
 
     def run_approvals(run_id, request):
-        require_local(request)
+        local, operator = is_local_request(request), can_approve_remotely(request)
+        if not (local or operator):
+            raise HTTPException(403, "远程操作审批需要先以操作员身份登录。")
         runtime = request.app.state.runtime
         with runtime.lock:
             run = runtime.runs.get(run_id)
-            if run is None or run.parent is not None or not run.local_client or run.stopped():
+            if run is None or run.parent is not None or not run.approval_enabled or run.stopped():
                 raise HTTPException(404, "审批任务已结束。")
+            if run.local_client:
+                require_local(request)
             return run.approvals
 
     @app.get("/api/runs/{run_id}/write-approvals")
@@ -138,7 +145,8 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
     @app.get("/api/health")
     def health(request: Request):
         return {"status": "ok", "model": getattr(request.app.state.runtime.model, "model_name", "configured"),
-                "full_access_allowed": is_local_request(request)}
+                "full_access_allowed": is_local_request(request) or is_remote_operator(request),
+                "write_approvals_allowed": is_local_request(request) or can_approve_remotely(request)}
 
     @app.get("/api/threads")
     def threads(request: Request, project_id: str | None = None, unassigned: bool = False):
@@ -439,6 +447,8 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
                 raise HTTPException(404, "任务已结束或不存在。")
         if run.local_client:
             require_local(request)
+        elif run.remote_operator and not (is_local_request(request) or can_approve_remotely(request)):
+            raise HTTPException(403, "重连操作员任务需要以操作员身份登录。")
         return stream_run(request, run)
 
     @app.post("/api/chat")
@@ -457,8 +467,9 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
         received_monotonic = time.monotonic()
         runtime = request.app.state.runtime
         local_client = is_local_request(request)
-        if permission_mode == "full_access" and not local_client:
-            raise HTTPException(403, "完全权限仅可在本机使用。")
+        remote_operator = is_remote_operator(request)
+        if permission_mode == "full_access" and not (local_client or remote_operator):
+            raise HTTPException(403, "完全权限需要本机访问或远程操作员登录。")
         if runtime.store.get(thread_id) is None:
             raise HTTPException(404, "会话不存在。")
         uploaded_images = ([image] if image is not None else []) + (images or [])
@@ -501,7 +512,8 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
                 content.append({"type": "image_url", "image_url": {"url": url}})
             run = runtime.start(thread_id, HumanMessage(content=content), choice=choice, started_at=received_at,
                                 started_monotonic=received_monotonic, client_ip=request.client.host if request.client else None,
-                                local_client=local_client, full_access=permission_mode == "full_access")
+                                local_client=local_client, remote_operator=can_approve_remotely(request),
+                                full_access=permission_mode == "full_access")
         except (ConfigError, ValueError) as error:
             raise HTTPException(422, str(error))
         if run is None:
@@ -509,7 +521,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
 
         return stream_run(request, run, after=0)
 
-    web = root / "apps" / "web" / "dist"
+    web = web_dir if web_dir is not None else root / "apps" / "web" / "dist"
     if (web / "index.html").is_file() and (web / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
 
@@ -520,4 +532,10 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None) 
     return app
 
 
-app = create_app()
+def create_deployment_app() -> FastAPI:
+    state = os.environ.get("LITEHARNESS_STATE_DIR")
+    web = os.environ.get("LITEHARNESS_WEB_DIR")
+    return create_app(Path(state).resolve() if state else None, web_dir=Path(web).resolve() if web else None)
+
+
+app = create_deployment_app()

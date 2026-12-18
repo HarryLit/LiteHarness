@@ -12,18 +12,60 @@ async function send(page: import("@playwright/test").Page, text: string) {
   await page.getByRole("button", { name: "发送消息" }).click();
 }
 
+test("手机输入区工具栏保持单行且图标入口可用", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/");
+  const permission = page.getByRole("combobox", { name: "工具权限" });
+  const project = page.getByRole("combobox", { name: "对话项目" });
+  const context = page.getByRole("button", { name: "上下文管理" });
+  const model = page.getByRole("button", { name: "切换模型" });
+  await expect(permission).toBeEnabled();
+  await expect(page.locator(".project-workspace .ant-select-content")).toBeVisible();
+  await expect(page.locator(".project-workspace")).toContainText("默认项目");
+  const boxes = await Promise.all([permission, project, context, model].map((item) => item.boundingBox()));
+  expect(boxes.every((box) => box && box.x >= 0 && box.x + box.width <= 320)).toBeTruthy();
+  expect(Math.max(...boxes.map((box) => box!.y)) - Math.min(...boxes.map((box) => box!.y))).toBeLessThan(12);
+  await expect(page.locator(".context-trigger > span")).toBeHidden();
+  await expect(page.locator(".composer-model-name")).toBeHidden();
+  expect(await model.evaluate((element) => getComputedStyle(element).getPropertyValue("-webkit-tap-highlight-color"))).toBe("rgba(0, 0, 0, 0)");
+  await project.click();
+  await expect(page.locator(".conversation-project-select")).toHaveCSS("outline-color", "rgb(136, 139, 145)");
+  await expect(page.locator(".conversation-project-select")).toHaveCSS("outline-width", "2px");
+  await expect(page.locator(".ant-select-dropdown:visible .ant-select-item-option-content").getByText("默认项目", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await context.click();
+  await expect(page.getByRole("heading", { name: "上下文管理" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await model.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("手机会话菜单底部紧凑且弹窗圆角加大", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开会话列表" }).click();
+  const dialog = page.getByRole("dialog", { name: "会话列表" });
+  await expect(dialog).toHaveCSS("border-radius", "24px");
+  const library = await dialog.getByRole("button", { name: "资料库" }).boundingBox();
+  const settings = await dialog.getByRole("button", { name: "设置" }).boundingBox();
+  expect(library && settings).toBeTruthy();
+  expect(settings!.y - (library!.y + library!.height)).toBeGreaterThan(0);
+  await dialog.getByRole("button", { name: "设置" }).click();
+  await expect(page.getByRole("region", { name: "设置" })).toBeVisible();
+});
+
 test("对话地址支持刷新、切换和浏览器前进后退", async ({ page }) => {
   await page.goto("/");
   await send(page, "URL 恢复第一条对话");
   await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
   const firstUrl = new URL(page.url());
-  expect(firstUrl.searchParams.get("thread")).toBeTruthy();
+  expect(firstUrl.hash).toMatch(/^#\/chat\/.+/);
   await page.getByRole("button", { name: "新建对话", exact: true }).click();
   await send(page, "URL 恢复第二条对话");
   await expect(page.getByText("已收到，URL 恢复第二条对话")).toBeVisible();
   const secondUrl = new URL(page.url());
-  expect(secondUrl.searchParams.get("thread")).toBeTruthy();
-  expect(secondUrl.searchParams.get("thread")).not.toBe(firstUrl.searchParams.get("thread"));
+  expect(secondUrl.hash).toMatch(/^#\/chat\/.+/);
+  expect(secondUrl.hash).not.toBe(firstUrl.hash);
   await page.goto(firstUrl.href);
   await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
   await page.reload();
@@ -34,9 +76,32 @@ test("对话地址支持刷新、切换和浏览器前进后退", async ({ page 
   await expect(page.getByText("已收到，URL 恢复第一条对话")).toBeVisible();
   await page.goForward();
   await expect(page.getByText("已收到，URL 恢复第二条对话")).toBeVisible();
-  await page.goto("/?thread=missing-conversation");
+  await page.goto("/#/chat/missing-conversation");
   await expect(page.getByText("该对话不存在或已被删除。")).toBeVisible();
-  await expect(page).toHaveURL(/thread=(?:#.*)?$/);
+  await expect(page).toHaveURL(/\/chat\/new$/);
+});
+
+test("页面路由兼容旧链接并保留当前会话", async ({ page }) => {
+  await page.goto("/");
+  await send(page, "路由导航会话");
+  await expect(page.getByText("已收到，路由导航会话")).toBeVisible();
+  const conversationPath = new URL(page.url()).hash;
+  expect(conversationPath).toMatch(/^#\/chat\/.+/);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.getByRole("link", { name: "Skills" }).click();
+  await expect(page).toHaveURL(/\/settings\/skills$/);
+  await page.reload();
+  await expect(page.getByRole("region", { name: "设置" })).toBeVisible();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${conversationPath}$`));
+  await expect(page.getByText("已收到，路由导航会话")).toBeVisible();
+  await page.goto("/#/libraries");
+  await expect(page).toHaveURL(/\/libraries$/);
+  await expect(page.getByRole("heading", { name: "资料库" })).toBeVisible();
+  await page.goto("/#/settings/mcp");
+  await expect(page).toHaveURL(/\/settings\/mcp$/);
+  await expect(page.getByRole("region", { name: "设置" })).toBeVisible();
 });
 
 test("对话中输入和清空多行草稿时输入框正常伸缩", async ({ page }) => {
@@ -273,6 +338,25 @@ test("会话搜索、重命名与键盘关闭对话框", async ({ page }) => {
   await renameItem.click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("删除会话使用确认弹窗，可取消或确认删除", async ({ page }) => {
+  await page.goto("/");
+  await send(page, "删除会话验证");
+  await expect(page.getByText("已收到，删除会话验证")).toBeVisible();
+  const thread = page.locator(".desktop-sidebar").getByRole("button", { name: "删除会话验证", exact: true });
+  await expect(thread).toBeVisible();
+  await thread.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "删除会话" });
+  await expect(dialog).toContainText("删除会话验证");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(thread).toBeVisible();
+  await thread.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  await dialog.getByRole("button", { name: "确认删除" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(thread).toHaveCount(0);
 });
 
 test("Markdown 表格、代码复制与消息复制", async ({ page, context }) => {

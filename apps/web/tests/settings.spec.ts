@@ -78,7 +78,7 @@ test("设置页管理记忆、开关持久化、返回保留草稿", async ({ pa
   const headerBefore = await page.locator(".topbar").boundingBox();
   const statusBefore = await page.locator(".connection-state").boundingBox();
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(page).toHaveURL(/\/settings(?:\?.*)?$/);
   await expect(page.getByRole("heading", { name: "长期记忆", exact: true })).toBeVisible();
   await expect(page.locator(".topbar")).toHaveCount(1);
   expect(await page.locator(".topbar").boundingBox()).toEqual(headerBefore);

@@ -1,5 +1,18 @@
 import { test, expect } from "@playwright/test";
 
+test("浏览器缺少 randomUUID 时可发送新对话及后续消息", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window.crypto, "randomUUID", { value: undefined });
+  });
+  await page.goto("/#/chat/new");
+  for (const message of ["局域网测试首条消息", "局域网测试后续消息"]) {
+    await page.getByRole("textbox", { name: "消息" }).fill(message);
+    await page.getByRole("button", { name: "发送消息" }).click();
+    await expect(page.getByText(`已收到，${message}`, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "停止任务" })).toHaveCount(0);
+  }
+});
+
 test("发送消息、展示工具并在刷新后恢复会话", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -234,7 +247,7 @@ test("刷新后接回同一轮长回复，关闭页面后仍可完成", async ({
   await input.press("Enter");
   const firstChunk = page.getByText("第 1 段。", { exact: false });
   await expect(firstChunk).toBeVisible();
-  const id = new URL(page.url()).searchParams.get("thread");
+  const id = new URL(page.url()).hash.split("/").pop();
   const resumed = page.waitForResponse((response) =>
     response.ok() && response.url().includes(`/api/threads/${id}/runs/`) && response.url().endsWith("/events"),
   );

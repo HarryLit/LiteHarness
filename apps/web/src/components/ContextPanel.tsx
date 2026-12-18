@@ -138,7 +138,7 @@ export default function ContextPanel({ threadId, choice, usage, busy, onUpdated,
     </>}
     <ContextDetails title="统计与设置说明">
       {usage && <dl>
-        <dt>消息 / 图片</dt><dd>{usage.message_count} / {usage.image_count}</dd>
+        <dt>API 请求 / 图片</dt><dd>{session?.request_count ?? 0} / {usage.image_count}</dd>
         <dt>工具占用估算</dt><dd>{tokens(usage.tool_tokens_estimate)}</dd>
         <dt>含输出预留</dt><dd>{tokens(usage.total_tokens_estimate)}</dd>
         <dt>估算剩余容量</dt><dd>{tokens(usage.remaining_estimate)}</dd>

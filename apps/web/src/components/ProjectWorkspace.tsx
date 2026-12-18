@@ -7,7 +7,7 @@ export default function ProjectWorkspace({ projects, projectId, locked, disabled
   onChange: (id: string | null) => void;
 }) {
   return <div className="project-workspace">
-      <Select aria-label="对话项目" value={projectId ?? "default"} disabled={disabled || locked}
+      <Select aria-label="对话项目" value={projectId ?? "default"} disabled={disabled || locked} popupMatchSelectWidth={148}
         onChange={(value) => onChange(value)} variant="borderless" size="small" className="conversation-project-select"
         prefix={<FolderOpen size={14} aria-hidden="true" />}
         suffix={locked ? <></> : <ChevronDown size={13} />}

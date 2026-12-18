@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { matchPath, useLocation, useNavigate } from "react-router";
 import { api, consumeEvents, imageData, supportsThinking } from "./api";
+import { createClientId } from "./clientId";
 import type {
   Message,
   RunEvent,
@@ -16,16 +18,10 @@ export const MAX_IMAGES = 10;
 type Running = { id: string | null; stopping: boolean };
 export type HistoryIndexItem = { id: string; preview: string; image_count: number; reply_preview?: string; created_at?: string | null };
 const emptyDraft: Draft = { text: "", files: [] };
-const threadParameter = "thread";
-function threadFromUrl() {
-  const params = new URL(window.location.href).searchParams;
-  return params.has(threadParameter) ? params.get(threadParameter) || null : undefined;
-}
-function writeThreadUrl(id: string | null, replace = false) {
-  const url = new URL(window.location.href);
-  url.searchParams.set(threadParameter, id ?? "");
-  if (url.href === window.location.href) return;
-  window.history[replace ? "replaceState" : "pushState"](null, "", url);
+function threadFromPath(pathname: string) {
+  const match = matchPath("/chat/:threadId", pathname);
+  if (!match) return undefined;
+  return match.params.threadId === "new" ? null : match.params.threadId ?? null;
 }
 export const isActive = (thread?: Thread) =>
   ["running", "stopping"].includes(thread?.status ?? "");
@@ -46,6 +42,15 @@ function readDrafts(): Record<string, Draft> {
 }
 
 export function useChat() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const locationRef = useRef(location);
+  locationRef.current = location;
+  function writeThreadUrl(id: string | null, replace = false) {
+    const pathname = id ? `/chat/${encodeURIComponent(id)}` : "/chat/new";
+    if (locationRef.current.pathname === pathname) return;
+    void navigate(pathname, { replace });
+  }
   const [defaultFolders, setDefaultFolders] = useState<string[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectFilter, setProjectFilter] = useState(() => {
@@ -109,6 +114,7 @@ export function useChat() {
   const [historyLoading, setHistoryLoading] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [fullAccessAllowed, setFullAccessAllowed] = useState(false);
+  const [writeApprovalsAllowed, setWriteApprovalsAllowed] = useState(false);
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
 
   function patchDraft(key: string, patch: Partial<Draft>) {
@@ -272,7 +278,7 @@ export function useChat() {
     try {
       const [items, health, models, projectItems, workspace] = await Promise.all([
         refreshThreads(),
-        api<{ model: string; full_access_allowed?: boolean }>("/api/health"),
+        api<{ model: string; full_access_allowed?: boolean; write_approvals_allowed?: boolean }>("/api/health"),
         api<ModelCatalog>("/api/models"),
         api<Project[]>("/api/projects"),
         api<{folders: string[]}>("/api/workspace"),
@@ -284,9 +290,11 @@ export function useChat() {
       }
       setModel(health.model);
       setFullAccessAllowed(health.full_access_allowed === true);
+      setWriteApprovalsAllowed((health.write_approvals_allowed ?? health.full_access_allowed) === true);
       setCatalog(models);
       setConnected(true);
-      let saved = threadFromUrl();
+      const currentPath = locationRef.current.pathname;
+      let saved = threadFromPath(currentPath);
       if (saved === undefined) {
         saved = selectedRef.current;
         try { saved ??= localStorage.getItem("liteharness.thread"); } catch { /* 使用页面内选中的会话。 */ }
@@ -297,9 +305,9 @@ export function useChat() {
           projectRef.current = restored.project_id ?? "default"; setProjectFilter(projectRef.current);
           try { localStorage.setItem("liteharness.project", projectRef.current); } catch {}
         }
-        await selectThread(saved, "replace");
+        await selectThread(saved, currentPath === "/" ? "replace" : "none");
       } else {
-        await selectThread(null, "replace");
+        await selectThread(null, saved || currentPath === "/" ? "replace" : "none");
         if (saved) setError("该对话不存在或已被删除。");
       }
     } catch {
@@ -320,7 +328,8 @@ export function useChat() {
   useEffect(() => {
     if (!connected || loading) return;
     const restoreFromUrl = () => {
-      const id = threadFromUrl() ?? null;
+      const id = threadFromPath(location.pathname);
+      if (id === undefined) return;
       if (id && !threads.some((thread) => thread.id === id)) {
         void selectThread(null, "replace");
         setError("该对话不存在或已被删除。");
@@ -328,9 +337,8 @@ export function useChat() {
         void selectThread(id, "none");
       }
     };
-    window.addEventListener("popstate", restoreFromUrl);
-    return () => window.removeEventListener("popstate", restoreFromUrl);
-  }, [connected, loading, threads]);
+    restoreFromUrl();
+  }, [connected, loading, threads, location.pathname]);
 
   useEffect(() => {
     if (!threads.some(isActive)) return;
@@ -538,7 +546,7 @@ export function useChat() {
       }));
       const images = await Promise.all(payload.files.map(imageData));
       const user: Message = {
-        id: crypto.randomUUID(),
+        id: createClientId(),
         role: "user",
         content: text,
         thinking: "",
@@ -735,6 +743,7 @@ export function useChat() {
     loading,
     connected,
     fullAccessAllowed,
+    writeApprovalsAllowed,
     permissionMode: fullAccessAllowed ? permissionModes[selected ?? newDraftKey()] ?? "workspace" : "workspace",
     setPermissionMode: (mode: PermissionMode) => {
       const key = selectedRef.current ?? newDraftKey();
