@@ -17,6 +17,38 @@ from test_agent import scripted_model
 
 
 class ProjectFilesTests(unittest.TestCase):
+    def test_host_picker_folder_changes_are_confined_to_workspace(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            workspace, outside = root / "workspace", root / "outside"
+            workspace.mkdir(); outside.mkdir()
+            (outside / "keep.txt").write_text("keep")
+            app = FastAPI()
+            with patch.dict("os.environ", {"HOST_FILE_PICKER_ROOTS": f'["{outside.as_posix()}"]'}):
+                app.include_router(host_file_picker_router(root))
+            with TestClient(app) as client:
+                endpoint = "/api/host-file-picker/folders"
+                def send(method, **values):
+                    return client.request(method, endpoint, json={"root_id": 0, "path": "", **values})
+                self.assertEqual(send("POST", name="新文件夹").status_code, 200)
+                self.assertEqual(send("POST", name="新文件夹").status_code, 409)
+                self.assertEqual(send("POST", name="../outside").status_code, 400)
+                self.assertEqual(send("POST", root_id=1, name="bad").status_code, 403)
+                self.assertEqual(send("POST", path="../outside", name="bad").status_code, 403)
+                self.assertEqual(send("PATCH", path="新文件夹", name="改名").status_code, 200)
+                (workspace / "改名" / "child.txt").write_text("content")
+                self.assertEqual(send("DELETE", path="").status_code, 403)
+                self.assertEqual(send("DELETE", root_id=1, path=".").status_code, 403)
+                self.assertEqual(send("DELETE", path="改名").status_code, 200)
+                self.assertFalse((workspace / "改名").exists())
+                self.assertEqual((outside / "keep.txt").read_text(), "keep")
+                try:
+                    (workspace / "link").symlink_to(outside, target_is_directory=True)
+                except OSError:
+                    return
+                self.assertEqual(send("POST", path="link", name="bad").status_code, 403)
+                self.assertEqual(send("DELETE", path="link").status_code, 403)
+
     def test_remote_approval_test_mode_allows_http_approval_without_full_access(self):
         with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
             root = Path(directory).resolve()

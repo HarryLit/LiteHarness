@@ -72,6 +72,7 @@ test("手机远程创建项目可浏览服务器并设置主要文件夹", async
   let nativePicker = 0;
   page.on("request", request => { if (request.url().endsWith("/api/folders/pick")) nativePicker++; });
   await page.goto("/");
+  await expect(page).toHaveURL(/#\/chat\//);
   await page.getByRole("button", { name: "打开会话列表", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "新建项目", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "创建项目", exact: true });
@@ -79,6 +80,20 @@ test("手机远程创建项目可浏览服务器并设置主要文件夹", async
   await dialog.getByLabel("项目名称", { exact: true }).fill("手机目录项目");
   await dialog.getByRole("button", { name: "添加", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "选择服务器文件夹", exact: true });
+  await picker.getByRole("button", { name: "新建文件夹", exact: true }).click();
+  let folderDialog = page.getByRole("dialog", { name: "新建文件夹", exact: true });
+  await folderDialog.getByLabel("文件夹名称").fill("picker-new-folder");
+  await folderDialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(picker.getByRole("button", { name: "picker-new-folder", exact: true })).toBeVisible();
+  await picker.getByRole("button", { name: "重命名 picker-new-folder" }).click();
+  folderDialog = page.getByRole("dialog", { name: "重命名文件夹", exact: true });
+  await folderDialog.getByLabel("文件夹名称").fill("picker-renamed-folder");
+  await folderDialog.getByRole("button", { name: "保存", exact: true }).click();
+  await picker.getByRole("button", { name: "删除 picker-renamed-folder" }).click();
+  folderDialog = page.getByRole("dialog", { name: "删除文件夹", exact: true });
+  await expect(folderDialog).toContainText("其中所有内容");
+  await folderDialog.getByRole("button", { name: "确认删除" }).click();
+  await expect(picker.getByRole("button", { name: "picker-renamed-folder", exact: true })).toHaveCount(0);
   await picker.getByRole("button", { name: "mobile-source", exact: true }).click();
   await picker.getByRole("button", { name: "选择此文件夹", exact: true }).click();
   await dialog.getByRole("button", { name: "添加文件夹", exact: true }).click();

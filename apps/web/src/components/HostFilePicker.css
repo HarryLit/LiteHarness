@@ -27,6 +27,10 @@
 .host-picker-list { height: min(320px, 42dvh); overflow: auto; border: 1px solid #dbe2ed; border-radius: 12px; padding: 5px; }
 .host-picker-list p { padding: 8px 12px; margin: 0; color: #59687c; }
 .host-picker-entry { width: 100%; padding: 9px 12px; }
+.host-picker-row { display: flex; align-items: center; }
+.host-picker-row .host-picker-entry { flex: 1; min-width: 0; }
+.host-picker-entry-actions { display: flex; align-items: center; gap: 4px; }
+.host-picker-create { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .host-picker-entry span { flex: 1; }
 .host-picker-entry svg, .host-picker-locations svg { flex-shrink: 0; }
 .host-picker-footer { justify-content: space-between; flex-wrap: wrap; }
