@@ -20,7 +20,6 @@ import remarkGfm from "remark-gfm";
 import type { Message, RunTiming } from "../api";
 import { api } from "../api";
 import Modal from "./Modal";
-import TaskProgress from "./TaskProgress";
 
 const toolDisplayNames = new Map([
   ["search_library", "检索资料库"],
@@ -273,7 +272,6 @@ export function ReplyMessages({ messages, active, run, ...viewProps }: Omit<Mess
         <ChevronDown className="tool-history-chevron" size={15} aria-hidden="true" />
       </button>
     ) : <div className="reply-status">{statusLabel}</div>}
-    <TaskProgress run={run} />
     {messages.map((message, index) => {
       const historyOnly = index !== finalReplyIndex && index !== previewToolIndex;
       const view = <MessageView

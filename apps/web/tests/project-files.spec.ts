@@ -82,11 +82,14 @@ test("手机远程创建项目可浏览服务器并设置主要文件夹", async
   const picker = page.getByRole("dialog", { name: "选择服务器文件夹", exact: true });
   await picker.getByRole("button", { name: "新建文件夹", exact: true }).click();
   let folderDialog = page.getByRole("dialog", { name: "新建文件夹", exact: true });
+  await expect(folderDialog.getByLabel("文件夹名称")).toHaveCSS("border-radius", "7px");
+  await expect(folderDialog.getByLabel("文件夹名称")).toBeFocused();
   await folderDialog.getByLabel("文件夹名称").fill("picker-new-folder");
   await folderDialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(picker.getByRole("button", { name: "picker-new-folder", exact: true })).toBeVisible();
   await picker.getByRole("button", { name: "重命名 picker-new-folder" }).click();
   folderDialog = page.getByRole("dialog", { name: "重命名文件夹", exact: true });
+  await expect(folderDialog.getByLabel("文件夹名称")).toHaveCSS("border-radius", "7px");
   await folderDialog.getByLabel("文件夹名称").fill("picker-renamed-folder");
   await folderDialog.getByRole("button", { name: "保存", exact: true }).click();
   await picker.getByRole("button", { name: "删除 picker-renamed-folder" }).click();

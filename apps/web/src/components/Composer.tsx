@@ -53,6 +53,7 @@ export const Composer = forwardRef<
     conversationId: string | null;
     projectControl?: ReactNode;
     contextControl?: ReactNode;
+    taskProgress?: ReactNode;
     permissionMode: PermissionMode;
     fullAccessAllowed: boolean;
     onPermissionChange: (mode: PermissionMode) => void;
@@ -85,6 +86,7 @@ export const Composer = forwardRef<
     conversationId,
     projectControl,
     contextControl,
+    taskProgress,
     permissionMode,
     fullAccessAllowed,
     onPermissionChange,
@@ -175,6 +177,7 @@ export const Composer = forwardRef<
   return (
     <div className="composer-region">
       <ScrollToLatest viewport={scrollViewport} body={scrollBody} enabled={hasMessages} hasNewer={hasNewer} onJump={onJump} />
+      {taskProgress && <div className="composer-task-progress">{taskProgress}</div>}
       {matches.length > 0 && <ul className="slash-suggestions" id="slash-suggestions" role="listbox" aria-label="斜杠命令">
         {matches.map((command, index) => <li key={command.name} id={`slash-command-${command.name}`} role="option"
           aria-selected={index === activeIndex} onPointerDown={(event) => event.preventDefault()} onClick={() => complete(command)}>

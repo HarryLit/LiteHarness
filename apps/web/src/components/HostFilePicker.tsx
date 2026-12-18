@@ -155,8 +155,8 @@ export default function HostFilePicker({ mode, onSelect, onClose }: {
     </div>
   </Modal>
   {action && <Modal title={action.kind === "create" ? "新建文件夹" : action.kind === "rename" ? "重命名文件夹" : "删除文件夹"} onClose={() => { if (!busy) setAction(undefined); }}>
-    <form onSubmit={submitAction}>
-      {action.kind === "delete" ? <p>确定删除文件夹「{action.entry?.name}」及其中所有内容吗？此操作无法撤销。</p> : <label>文件夹名称<input data-autofocus value={name} maxLength={255} onChange={(event) => setName(event.target.value)} /></label>}
+    <form className={action.kind === "delete" ? undefined : "rename-form"} onSubmit={submitAction}>
+      {action.kind === "delete" ? <p>确定删除文件夹「{action.entry?.name}」及其中所有内容吗？此操作无法撤销。</p> : <><label htmlFor="host-picker-folder-name">文件夹名称</label><input id="host-picker-folder-name" data-autofocus value={name} maxLength={255} onChange={(event) => setName(event.target.value)} /></>}
       {actionError && <p role="alert">{actionError}</p>}
       <div className="modal-actions"><button type="button" className="secondary-button" disabled={busy} onClick={() => setAction(undefined)}>取消</button><button type="submit" className="primary-button" disabled={busy || (action.kind !== "delete" && !name.trim())}>{action.kind === "delete" ? "确认删除" : "保存"}</button></div>
     </form>

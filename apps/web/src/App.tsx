@@ -31,6 +31,7 @@ import { librarySources, LibraryCitationDialog, type LibrarySource } from "./com
 import { Composer } from "./components/Composer";
 import MessageView, { ReplyMessages } from "./components/MessageView";
 import MessageTimeline from "./components/MessageTimeline";
+import TaskProgress from "./components/TaskProgress";
 import Modal from "./components/Modal";
 import WriteApproval from "./components/WriteApproval";
 import Sidebar from "./components/Sidebar";
@@ -420,6 +421,9 @@ export default function App() {
         )
       ? "正在执行工具…"
       : "正在处理…";
+  const pinnedRun = !chat.hasNewer
+    ? [...chat.messages].reverse().find((message) => message.role === "user" && message.run?.plan?.length)?.run
+    : undefined;
   const messageList = useMemo(() => {
   const turns: { user?: Message; compact?: Message; replies: Message[] }[] = [];
   for (const message of chat.messages) {
@@ -705,6 +709,7 @@ export default function App() {
           </div>
         </div>
         <Composer
+          taskProgress={pinnedRun && <TaskProgress key={pinnedRun.id} run={pinnedRun} />}
           conversationId={chat.selected}
           permissionMode={chat.permissionMode}
           fullAccessAllowed={chat.fullAccessAllowed}
