@@ -21,6 +21,8 @@ test("置顶对话在独立分类显示，并在刷新后保留状态", async ({
   await projectSection.getByRole("button", { name: "置顶 项目置顶会话" }).click();
   const pinned = sidebar.getByRole("region", { name: "置顶" });
   await expect(pinned.getByRole("button", { name: "项目置顶会话", exact: true })).toBeVisible();
+  await pinned.getByRole("button", { name: "项目置顶会话", exact: true }).hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "置顶测试项目" })).toBeVisible();
   await expect(projectSection.getByText("已全部置顶")).toBeVisible();
   await expect(conversations.getByText("已全部置顶")).toBeVisible();
   await expect(conversations.getByRole("button", { name: "项目置顶会话", exact: true })).toHaveCount(0);

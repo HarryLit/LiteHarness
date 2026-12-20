@@ -102,15 +102,18 @@ export default function Sidebar({
   }
   function threadRow(thread: Thread, section: "project" | "conversation" | "pinned") {
     const active = selected === thread.id && (thread.pinned ? section === "pinned" : selectedLocation?.id === selected && selectedLocation.section !== "pinned" ? selectedLocation.section === section : section === "conversation");
+    const projectName = section === "pinned" && thread.project_id && thread.project_id !== "default"
+      ? projects.find((project) => project.id === thread.project_id)?.name : undefined;
+    const threadButton = <button className="thread" aria-current={active ? "page" : undefined} onClick={() => { setSelectedLocation({id:thread.id, section}); onSelect(thread.id); }}>
+      <span className="thread-title">{thread.title}</span>
+      {isActive(thread) ? <LoaderCircle size={13} className="spin" /> : unread.includes(thread.id) && <span className="unread-dot" aria-label="有新回复" />}
+    </button>;
     return <div key={thread.id} className={`thread-row ${active ? "selected" : ""}`}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenu({thread, x:Math.max(8, Math.min(event.clientX, window.innerWidth-168)), y:Math.max(8, Math.min(event.clientY, window.innerHeight-160))});
       }}>
-      <button className="thread" aria-current={active ? "page" : undefined} onClick={() => { setSelectedLocation({id:thread.id, section}); onSelect(thread.id); }}>
-        <span className="thread-title">{thread.title}</span>
-        {isActive(thread) ? <LoaderCircle size={13} className="spin" /> : unread.includes(thread.id) && <span className="unread-dot" aria-label="有新回复" />}
-      </button>
+      {projectName ? <Tooltip title={projectName} placement="right">{threadButton}</Tooltip> : threadButton}
       <Tooltip title={thread.pinned ? "取消置顶" : "置顶"}><button className="icon-button thread-pin-button" aria-label={`${thread.pinned ? "取消置顶" : "置顶"} ${thread.title}`} onClick={() => onPin(thread)}>
         {thread.pinned ? <PinOff size={15} /> : <Pin size={15} />}
       </button></Tooltip>
