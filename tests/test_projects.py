@@ -67,8 +67,27 @@ class ProjectTests(unittest.TestCase):
             try:
                 self.assertEqual(s.get("old")["project_id"], "default")
                 self.assertEqual(s.get("old")["title"], "旧会话")
+                self.assertFalse(s.get("old")["pinned"])
+                self.assertTrue(s.set_pinned("old", True)["pinned"])
             finally:
                 s.close()
+            s = ThreadStore(root / "threads.sqlite")
+            try:
+                self.assertTrue(s.get("old")["pinned"])
+                self.assertFalse(s.set_pinned("old", False)["pinned"])
+            finally:
+                s.close()
+
+    def test_thread_pin_api(self):
+        with TemporaryDirectory() as d, scripted_model([]) as (model, _):
+            with TestClient(create_app(Path(d), model=model)) as client:
+                thread = client.post("/api/threads").json()
+                self.assertFalse(thread["pinned"])
+                url = f"/api/threads/{thread['id']}/pin"
+                self.assertTrue(client.put(url, json={"pinned": True}).json()["pinned"])
+                self.assertTrue(client.get("/api/threads").json()[0]["pinned"])
+                self.assertFalse(client.put(url, json={"pinned": False}).json()["pinned"])
+                self.assertEqual(client.put("/api/threads/missing/pin", json={"pinned": True}).status_code, 404)
 
     def test_memory_search_isolates_projects_with_global_fallback(self):
         with TemporaryDirectory() as d:

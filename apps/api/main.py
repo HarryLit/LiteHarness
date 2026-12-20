@@ -45,6 +45,10 @@ class ThreadLibrary(BaseModel):
     use_library: bool = False
 
 
+class ThreadPin(BaseModel):
+    pinned: bool
+
+
 class ThreadCreate(ThreadLibrary):
     project_id: str | None = Field(default=None, min_length=1, max_length=100)
 
@@ -221,6 +225,15 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
         runtime = request.app.state.runtime
         with runtime.lock:
             thread = runtime.store.set_library_usage(thread_id, body.use_library)
+        if thread is None:
+            raise HTTPException(404, "会话不存在。")
+        return thread
+
+    @app.put("/api/threads/{thread_id}/pin")
+    def set_thread_pin(thread_id: str, body: ThreadPin, request: Request):
+        runtime = request.app.state.runtime
+        with runtime.lock:
+            thread = runtime.store.set_pinned(thread_id, body.pinned)
         if thread is None:
             raise HTTPException(404, "会话不存在。")
         return thread

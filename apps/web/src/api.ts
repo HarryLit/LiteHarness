@@ -8,6 +8,7 @@ export type Thread = {
   active_run_id: string | null;
   project_id: string | null;
   use_library?: boolean;
+  pinned: boolean;
   workspace_folders: string[] | null;
   project_locked: boolean;
 };

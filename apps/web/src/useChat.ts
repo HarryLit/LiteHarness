@@ -725,6 +725,14 @@ export function useChat() {
       }
     } catch (failure) { setError(failure instanceof Error ? failure.message : "选择项目失败。"); }
   }
+  async function setThreadPinned(thread: Thread) {
+    const result = await api<Thread>(`/api/threads/${thread.id}/pin`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned: !thread.pinned }),
+    });
+    metadataVersion.current += 1;
+    setThreads((items) => items.map((item) => item.id === result.id ? { ...item, pinned: result.pinned } : item));
+  }
   const activeProjectId = current?.project_id ?? (projectFilter === "all" ? "default" : projectFilter);
   return {
     projects, projectFilter, selectProject, saveProject, chooseConversationProject,
@@ -777,6 +785,7 @@ export function useChat() {
     stop,
     rename,
     deleteThread,
+    setThreadPinned,
     reconnect,
     retryHistory: () => selected && selectThread(selected),
   };

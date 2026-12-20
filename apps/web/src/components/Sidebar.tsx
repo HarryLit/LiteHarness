@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import {
   LoaderCircle,
   LibraryBig,
-  MessageSquare,
+  MoreHorizontal,
+  Pin,
+  PinOff,
   PencilLine,
   Plus,
   Settings,
@@ -29,6 +31,7 @@ export default function Sidebar({
   onSelect,
   onNew,
   onRename,
+  onPin,
   onDelete,
   onSettings,
   settingsActive,
@@ -45,6 +48,7 @@ export default function Sidebar({
   onSelect: (id: string) => void;
   onNew: () => void;
   onRename: (thread: Thread) => void;
+  onPin: (thread: Thread) => void;
   onDelete: (thread: Thread) => void;
   onSettings: () => void;
   settingsActive: boolean;
@@ -54,10 +58,13 @@ export default function Sidebar({
   onProject: (value: string) => void;
   onSaveProject: (name: string, id?: string, folders?: string[]) => Promise<Project>;
 }) {
-  const [menu, setMenu] = useState<{ thread: Thread; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ thread: Thread; x: number; y: number; anchor?: HTMLButtonElement; section?: "project" | "conversation" | "pinned" } | null>(null);
   const [projectsOpen, setProjectsOpen] = useState(true);
+  const [pinnedOpen, setPinnedOpen] = useState(true);
   const [conversationsOpen, setConversationsOpen] = useState(true);
-  const [selectedLocation, setSelectedLocation] = useState<{ id: string; section: "project" | "conversation" } | null>(null);
+  const [selectedLocation, setSelectedLocation] = useState<{ id: string; section: "project" | "conversation" | "pinned" } | null>(null);
+  const pinnedThreads = threads.filter((thread) => thread.pinned);
+  const unpinnedThreads = threads.filter((thread) => !thread.pinned);
   const environment = useClientEnvironment();
   useEffect(() => {
     if (!menu) return;
@@ -93,17 +100,25 @@ export default function Sidebar({
     setExpanded((items) => ({...items, [result.id]:true}));
     return result;
   }
-  function threadRow(thread: Thread, section: "project" | "conversation") {
-    const active = selected === thread.id && (selectedLocation?.id === selected ? selectedLocation.section === section : section === "conversation");
+  function threadRow(thread: Thread, section: "project" | "conversation" | "pinned") {
+    const active = selected === thread.id && (thread.pinned ? section === "pinned" : selectedLocation?.id === selected && selectedLocation.section !== "pinned" ? selectedLocation.section === section : section === "conversation");
     return <div key={thread.id} className={`thread-row ${active ? "selected" : ""}`}
       onContextMenu={(event) => {
         event.preventDefault();
-        setMenu({thread, x:Math.max(8, Math.min(event.clientX, window.innerWidth-168)), y:Math.max(8, Math.min(event.clientY, window.innerHeight-145))});
+        setMenu({thread, x:Math.max(8, Math.min(event.clientX, window.innerWidth-168)), y:Math.max(8, Math.min(event.clientY, window.innerHeight-160))});
       }}>
       <button className="thread" aria-current={active ? "page" : undefined} onClick={() => { setSelectedLocation({id:thread.id, section}); onSelect(thread.id); }}>
         <span className="thread-title">{thread.title}</span>
         {isActive(thread) ? <LoaderCircle size={13} className="spin" /> : unread.includes(thread.id) && <span className="unread-dot" aria-label="有新回复" />}
       </button>
+      <Tooltip title={thread.pinned ? "取消置顶" : "置顶"}><button className="icon-button thread-pin-button" aria-label={`${thread.pinned ? "取消置顶" : "置顶"} ${thread.title}`} onClick={() => onPin(thread)}>
+        {thread.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+      </button></Tooltip>
+      <button className="icon-button thread-menu-button" aria-label={`会话菜单 ${thread.title}`} aria-haspopup="menu" aria-expanded={menu?.thread.id === thread.id && menu.section === section} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
+        const anchor = event.currentTarget;
+        const rect = anchor.getBoundingClientRect();
+        setMenu((current) => current?.anchor === anchor ? null : { thread, anchor, section, x: Math.max(8, Math.min(rect.left, window.innerWidth - 168)), y: Math.max(8, Math.min(rect.bottom, window.innerHeight - 160)) });
+      }}><MoreHorizontal size={16} /></button>
     </div>;
   }
   return (
@@ -121,10 +136,17 @@ export default function Sidebar({
         新建对话
       </button>
       <nav className="thread-list" aria-label="会话列表">
+        {pinnedThreads.length > 0 && <section className="thread-group sidebar-pinned" aria-label="置顶">
+          <h2><button className="sidebar-section-toggle" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(!pinnedOpen)}>置顶<ChevronDown size={14} className={pinnedOpen ? "expanded" : ""}/></button></h2>
+          <div className={`sidebar-section-content ${pinnedOpen ? "expanded" : ""}`} aria-hidden={!pinnedOpen} inert={!pinnedOpen}><div>
+            {pinnedThreads.map((thread) => threadRow(thread, "pinned"))}
+          </div></div>
+        </section>}
         <div className="project-list-heading"><h2><button className="sidebar-section-toggle" aria-expanded={projectsOpen} onClick={() => setProjectsOpen(!projectsOpen)}>项目<ChevronDown size={14} className={projectsOpen ? "expanded" : ""}/></button></h2><ProjectPicker onSave={saveProject} environment={environment} /></div>
         <div className={`sidebar-section-content ${projectsOpen ? "expanded" : ""}`} aria-hidden={!projectsOpen} inert={!projectsOpen}><div>
         {projects.filter((p) => p.id !== "default").map((project) => {
-          const items = threads.filter((thread) => thread.project_id === project.id);
+          const projectThreads = threads.filter((thread) => thread.project_id === project.id);
+          const items = projectThreads.filter((thread) => !thread.pinned);
           const open = Boolean(expanded[project.id]);
           return <section className="sidebar-project" key={project.id}>
             <div className="project-tree-row">
@@ -137,7 +159,7 @@ export default function Sidebar({
               </div>
             </div>
             <div className={`project-tree-children ${open ? "expanded" : ""}`} aria-hidden={!open} inert={!open}>
-              <div>{items.map((thread) => threadRow(thread, "project"))}{!items.length && <button className="project-empty" aria-label={`空项目 ${project.name}，打开对话`} onClick={() => onProject(project.id)}>空</button>}</div>
+              <div>{items.map((thread) => threadRow(thread, "project"))}{!items.length && <button className="project-empty" aria-label={`${projectThreads.length ? "已全部置顶" : "空项目"} ${project.name}，打开对话`} onClick={() => onProject(project.id)}>{projectThreads.length ? "已全部置顶" : "空"}</button>}</div>
             </div>
           </section>;
         })}
@@ -146,13 +168,14 @@ export default function Sidebar({
           <h2><button className="sidebar-section-toggle" aria-expanded={conversationsOpen} onClick={() => setConversationsOpen(!conversationsOpen)}>对话<ChevronDown size={14} className={conversationsOpen ? "expanded" : ""}/></button></h2>
           <div className={`sidebar-section-content ${conversationsOpen ? "expanded" : ""}`} aria-hidden={!conversationsOpen} inert={!conversationsOpen}><div>
             {loading && !threads.length && <div className="sidebar-loading"><LoaderCircle size={15} className="spin"/>加载会话…</div>}
-            {threads.map((thread) => threadRow(thread, "conversation"))}
-            {!loading && !threads.length && <div className="no-threads"><MessageSquare size={23}/><span>发送第一条消息后，对话会保存在这里</span></div>}
+            {unpinnedThreads.map((thread) => threadRow(thread, "conversation"))}
+            {!loading && !unpinnedThreads.length && <div className="sidebar-thread-empty">{threads.length ? "已全部置顶" : "空"}</div>}
           </div></div>
         </section>
       </nav>
       {menu && createPortal(
         <div className="thread-context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          <button role="menuitem" onClick={() => { setMenu(null); onPin(menu.thread); }}>{menu.thread.pinned ? <PinOff size={15} /> : <Pin size={15} />}{menu.thread.pinned ? "取消置顶" : "置顶"}</button>
           <button role="menuitem" onClick={() => { setMenu(null); onRename(menu.thread); }}><PencilLine size={15} />重命名</button>
           <button role="menuitem" onClick={() => { setMenu(null); onDelete(menu.thread); }}><Trash2 size={15} />删除</button>
         </div>, document.body,

@@ -52,6 +52,8 @@ class ThreadStore:
             columns = {row[1] for row in self.connection.execute("PRAGMA table_info(threads)")}
             if "use_library" not in columns:
                 self.connection.execute("ALTER TABLE threads ADD COLUMN use_library INTEGER NOT NULL DEFAULT 0")
+            if "pinned" not in columns:
+                self.connection.execute("ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             for name, definition in {
                 "parent_thread_id": "TEXT", "root_thread_id": "TEXT",
                 "agent_mode": "TEXT", "agent_layer": "INTEGER NOT NULL DEFAULT 1",
@@ -164,6 +166,11 @@ class ThreadStore:
             self.connection.execute("UPDATE threads SET use_library=? WHERE id=?", (int(enabled), identifier))
             return self.get(identifier)
 
+    def set_pinned(self, identifier: str, pinned: bool) -> dict | None:
+        with self.lock, self.connection:
+            cursor = self.connection.execute("UPDATE threads SET pinned=? WHERE id=? AND parent_thread_id IS NULL", (int(pinned), identifier))
+            return self.get(identifier) if cursor.rowcount else None
+
     def list(self, *, project_id: str | None = None, filter_project: bool = False) -> list[dict]:
         if filter_project:
             project_id = project_id or DEFAULT_PROJECT_ID
@@ -174,6 +181,7 @@ class ThreadStore:
     def decode_thread(self, row):
         value = dict(row)
         value["use_library"] = bool(value["use_library"])
+        value["pinned"] = bool(value["pinned"])
         value["workspace_folders"] = json.loads(value["workspace_folders"]) if value["workspace_folders"] else None
         value["project_locked"] = bool(value["project_locked"])
         return value

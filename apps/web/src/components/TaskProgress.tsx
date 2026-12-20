@@ -25,7 +25,7 @@ export default function TaskProgress({ run }: { run?: RunTiming }) {
   }, [allDone]);
   useEffect(() => {
     if (!closing) return;
-    const timer = window.setTimeout(() => setClosing(false), 400);
+    const timer = window.setTimeout(() => setClosing(false), 500);
     return () => window.clearTimeout(timer);
   }, [closing]);
   useLayoutEffect(() => {

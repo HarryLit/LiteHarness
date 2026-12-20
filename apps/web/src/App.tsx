@@ -408,6 +408,7 @@ export default function App() {
     onSelect: select,
     onNew: newChat,
     onRename: openRename,
+    onPin: (thread: Thread) => { void chat.setThreadPinned(thread).catch((failure) => chat.setError(failure instanceof Error ? failure.message : "更新置顶状态失败。")); },
     onDelete: (thread: Thread) => setDeleteTarget(thread),
     onSettings: openSettings,
     settingsActive: settingsOpen,
