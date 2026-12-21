@@ -9,6 +9,7 @@ type Model = { model_id: string; name: string; thinking_levels: string[] };
 type Provider = { id: string; name: string; base_url: string; auth_mode: string; builtin_provider: string;
   models: Model[]; key_configured: boolean; environment_key_configured: boolean; api_key_env?: string | null };
 type Services = { bocha_enabled: boolean; bocha_key_configured: boolean; embedding_key_configured: boolean;
+  embedding_environment_keys?: string[];
   embedding: { enabled: boolean; provider: string; model: string; base_url: string; dimensions: number | null; request_dimensions: boolean } };
 
 function failureMessage(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
@@ -133,7 +134,7 @@ export function DesktopServices({ kind }: { kind: "search" | "embedding" }) {
     setBusy(true); setError(""); setNotice("");
     try {
       const updated = await api<Services>(`/api/desktop/services/${kind}/key`, { method: "DELETE" });
-      setServices(current => current && { ...current, bocha_key_configured: updated.bocha_key_configured, embedding_key_configured: updated.embedding_key_configured });
+      setServices(current => current && { ...current, bocha_key_configured: updated.bocha_key_configured, embedding_key_configured: updated.embedding_key_configured, embedding_environment_keys: updated.embedding_environment_keys });
       setNotice("已清除保存的密钥，重启 Desktop 后生效。");
     } catch (failure) { setError(failureMessage(failure)); }
     finally { setBusy(false); }
@@ -141,6 +142,9 @@ export function DesktopServices({ kind }: { kind: "search" | "embedding" }) {
   function updateEmbedding(value: Partial<Services["embedding"]>) { if (services) setServices({ ...services, embedding: { ...services.embedding, ...value } }); }
   const search = kind === "search";
   const configured = search ? services?.bocha_key_configured : services?.embedding_key_configured;
+  const environmentKeys = services?.embedding_environment_keys ?? [];
+  const providerEnvironmentKey = services?.embedding.provider === "openai" ? "OPENAI_API_KEY" : services?.embedding.provider === "dashscope" ? "DASHSCOPE_API_KEY" : "";
+  const embeddingEnvironmentKey = environmentKeys.includes("EMBEDDING_API_KEY") ? "EMBEDDING_API_KEY" : environmentKeys.includes(providerEnvironmentKey) ? providerEnvironmentKey : "";
   const enabled = search ? services?.bocha_enabled : services?.embedding.enabled;
   const preset = services ? embeddingPresets[services.embedding.provider] : undefined;
   const modelPreset: EmbeddingModelPreset | undefined = preset?.models.find(item => item.id === services?.embedding.model);
@@ -185,7 +189,8 @@ export function DesktopServices({ kind }: { kind: "search" | "embedding" }) {
             {invalidDimensions && <small className="desktop-field-error" role="alert">当前维度不受该模型支持。</small>}</label>
           {!modelPreset && <Checkbox checked={services.embedding.request_dimensions} onChange={e => updateEmbedding({ request_dimensions: e.target.checked })}>向接口发送维度参数</Checkbox>}
         </>}
-        <label>{search ? "博查 API Key" : "Embedding API Key"}<Input value={key} onChange={e => setKey(e.target.value)} placeholder={configured ? "已保存，留空保留" : "未配置"} autoComplete="off" spellCheck={false} /></label>
+        <label>{search ? "博查 API Key" : "Embedding API Key"}<Input value={key} onChange={e => setKey(e.target.value)} placeholder={configured ? "已设置，留空表示不修改" : !search && embeddingEnvironmentKey ? `已使用环境变量：${embeddingEnvironmentKey}` : "未配置"} autoComplete="off" spellCheck={false} /></label>
+        {!search && <p className="desktop-service-hint">未保存密钥时使用 EMBEDDING_API_KEY；OpenAI 和 DashScope 还可分别使用 OPENAI_API_KEY、DASHSCOPE_API_KEY 环境变量。设置修改后需重启 Desktop。</p>}
         {search && <p className="desktop-service-hint">登录博查开放平台，在 API KEY 管理中创建密钥。<a href="https://open.bochaai.com/api-keys" target="_blank" rel="noopener noreferrer">获取 API Key ↗</a></p>}
         {configured && <button type="button" className="desktop-clear-key" disabled={busy} onClick={() => void clearServiceKey()}>清除已保存的密钥</button>}
       </div>}

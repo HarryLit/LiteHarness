@@ -9,7 +9,9 @@
 npm run dev:desktop:web
 ```
 
-这是仅监听本机的开发模拟：前端使用 Desktop 界面和真实 Desktop 设置 API，数据保存在 `.desktop-dev`，与安装版隔离；页面中输入的密钥只保存在开发后端内存中，重启后需重新输入。内置供应商仍可读取启动进程中的对应环境变量。原生窗口、系统菜单及 Tauri 私有通道无法在浏览器中验证，需使用真正的 Desktop 验收。请勿将开发服务器暴露到局域网或用于生产。
+这是仅监听本机的开发模拟：前端使用 Desktop 界面和真实 Desktop 设置 API，数据保存在 `.desktop-dev`，与安装版隔离；Windows 上页面中输入的密钥保存在 Windows 凭据管理器的独立开发命名空间中，重启后仍保留；其他系统仅保存在开发后端内存中。内置供应商仍可读取启动进程中的对应环境变量。原生窗口、系统菜单及 Tauri 私有通道无法在浏览器中验证，需使用真正的 Desktop 验收。请勿将开发服务器暴露到局域网或用于生产。
+
+向量服务优先使用设置中保存的 API Key；未保存时读取 `EMBEDDING_API_KEY`，OpenAI 和 DashScope 还可分别回退到 `OPENAI_API_KEY` 和 `DASHSCOPE_API_KEY`。安装版从启动环境或 Desktop 数据目录中的 `.env` 读取，浏览器开发模式读取启动后端进程的环境变量。修改环境变量或设置后需重启相应后端。
 
 Desktop 与 CLI、Web Server 使用相同的 Agent 核心；Windows 桌面入口使用 Tauri 2 / WebView2 和独立的 Python sidecar。桌面进程通过继承的标准输入输出管道通信，不监听 HTTP 端口。Desktop 默认使用工作空间权限，也可在对话中切换到完全权限；实际操作仍受当前 Windows 用户权限限制，不会因此取得管理员权限。
 

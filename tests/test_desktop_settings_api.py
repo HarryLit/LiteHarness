@@ -25,6 +25,28 @@ class FakeCredentials:
 
 
 class DesktopSettingsApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_embedding_accepts_environment_credentials_without_exposing_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProviderStore(Path(directory) / "providers.sqlite")
+            services = SettingsStore(Path(directory) / "settings.sqlite")
+            credentials = FakeCredentials()
+            app = FastAPI()
+            app.include_router(router(store, credentials, services, {"DASHSCOPE_API_KEY": "env-secret"}))
+            try:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://desktop") as client:
+                    data = {"enabled": True, "provider": "dashscope", "model": "text-embedding-v4",
+                            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "dimensions": 1024}
+                    response = await client.put("/api/desktop/services/embedding", json=data)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertNotIn("env-secret", response.text)
+                    self.assertEqual(response.json()["embedding_environment_keys"], ["DASHSCOPE_API_KEY"])
+                    self.assertIsNone(credentials.read("embedding"))
+                    response = await client.put("/api/desktop/services/embedding", json={**data, "provider": "openai"})
+                    self.assertEqual(response.status_code, 422)
+            finally:
+                services.close()
+                store.close()
+
     async def test_clear_saved_keys_without_changing_other_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ProviderStore(Path(directory) / "providers.sqlite")
@@ -92,6 +114,9 @@ class DesktopSettingsApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status_code, 200, response.text)
                     response = await client.put("/api/desktop/services/search", json={"enabled": True, "api_key": "search-secret"})
                     self.assertEqual(response.status_code, 200, response.text)
+                    response = await client.put("/api/desktop/services/search", json={"enabled": True})
+                    self.assertTrue(response.json()["bocha_key_configured"])
+                    self.assertEqual(credentials.read("bocha"), "search-secret")
                     self.assertEqual(response.json()["embedding"]["model"], "bge-m3")
                     response = await client.put("/api/desktop/services/embedding", json={"enabled": False, "provider": "ollama", "model": "bge-m3", "base_url": "http://localhost:11434/v1", "dimensions": 1024})
                     self.assertEqual(response.status_code, 200, response.text)
