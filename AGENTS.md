@@ -51,4 +51,4 @@ npm test --workspace apps/web -- library.spec.ts
 
 - Windows 上运行 Playwright 前需安装 Microsoft Edge。Playwright 会启动独立的本地测试服务，使用演示数据和端口 8001、5174。需要测试配置或外部服务时，优先使用模拟响应和合成数据。
 - 凭据放在本机环境变量或 `.env`，示例配置只放空值或占位值。`.env`、本地 `mcp.json`、`data/`、`api_logs/`、`workspace/` 和 `project-workspaces/` 中的运行数据留在本地。公开截图使用演示数据。
-- 日常开发走 `dev-cli`，发布分支是 `main`。用户要求发布时按功能 squash 合入 `main`，然后将 `main` 合回 `dev-cli`。旧开发历史保存在 `archive/dev-cli`。
+- 日常开发走 `dev-cli`，发布分支是 `main`。用户要求发布时按功能直接合并（普通 merge，不使用 squash）到 `main`，然后将 `main` 合回 `dev-cli`。旧开发历史保存在 `archive/dev-cli`。
