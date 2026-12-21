@@ -2630,8 +2630,8 @@ button.compact-record-button:hover { background: #e7ecf3; color: #35435b; }
 .thread-row:hover .thread-pin-button, .thread-row:hover .thread-menu-button, .thread-row:focus-within .thread-pin-button, .thread-row:focus-within .thread-menu-button { opacity:1; }
 @media (hover:none) { .thread-pin-button, .thread-menu-button { opacity:1; } }
 .sidebar .thread-group { margin-top:12px; }
-.modal:has(.global-search-content) { width:min(700px,calc(100vw - 32px)); padding:0; border-radius:22px; border:1px solid #ffffffa6; background:rgba(255,255,255,.72); backdrop-filter:blur(25px); -webkit-backdrop-filter:blur(25px); box-shadow:0 30px 100px #12213b25; }
-.modal:has(.global-search-content)::backdrop { background:rgba(27,39,58,.06); backdrop-filter:none; -webkit-backdrop-filter:none; }
+.modal:has(.global-search-content) { width:min(700px,calc(100vw - 32px)); padding:0; border-radius:22px; border:1px solid #ffffffa6; background:rgba(255,255,255,.72); -webkit-backdrop-filter:blur(25px); backdrop-filter:blur(25px); box-shadow:0 30px 100px #12213b25; }
+.modal:has(.global-search-content)::backdrop { background:rgba(27,39,58,.06); -webkit-backdrop-filter:none; backdrop-filter:none; }
 .modal:has(.global-search-content) .modal-header { position:absolute; top:16px; right:18px; z-index:1; margin:0; padding:0; }
 .modal:has(.global-search-content) .modal-header h2 { display:none; }
 .global-search-input { display:flex; align-items:center; gap:12px; padding:24px 64px 18px 22px; color:#8c96a7; }
