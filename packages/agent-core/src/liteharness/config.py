@@ -16,6 +16,8 @@ class ModelSettings:
     provider: str = ""
     base_url: str | None = None
     thinking: str = "auto"
+    thinking_parameters: dict | None = None
+    no_auth: bool = False
 
 
 def load_bocha_api_key(env_file: Path) -> str:
@@ -55,4 +57,5 @@ def load_model_settings(env_file: Path = Path(".env")) -> ModelSettings:
         provider=(settings.get("MODEL_PROVIDER") or "").strip().lower(),
         base_url=(settings.get("MODEL_BASE_URL") or "").strip() or None,
         thinking=thinking,
+        no_auth=(settings.get("MODEL_NO_AUTH") or "").strip().lower() == "true",
     )

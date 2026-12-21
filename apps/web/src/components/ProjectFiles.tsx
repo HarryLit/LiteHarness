@@ -35,6 +35,18 @@ export default function ProjectFiles({ project, onClose }: { project: Project; o
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const base = `/api/files/projects/${encodeURIComponent(project.id)}`;
+  async function downloadDesktopFile(url: string, name: string) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("下载失败，请重试。");
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = objectUrl; link.download = name; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "下载失败。");
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError(""); setListing(null); setSelected(null); setPreview(null);
@@ -71,7 +83,13 @@ export default function ProjectFiles({ project, onClose }: { project: Project; o
       {selected ? <div className="project-file-preview">
         <div className="project-file-preview-heading"><button className="secondary-button" onClick={() => setSelected(null)}>返回文件列表</button>
           <strong>{preview?.name ?? folderName(selected)}</strong>
-          <a className="secondary-button" href={`${base}/download?${new URLSearchParams({ root_index: String(root), path: selected })}`} download><Download size={15}/>下载</a>
+          <a className="secondary-button" href={`${base}/download?${new URLSearchParams({ root_index: String(root), path: selected })}`} download
+            onClick={(event) => {
+              if (import.meta.env.MODE === "desktop") {
+                event.preventDefault();
+                void downloadDesktopFile(event.currentTarget.href, preview?.name ?? folderName(selected));
+              }
+            }}><Download size={15}/>下载</a>
         </div>
         {!preview && !error ? <p role="status">正在读取文件…</p> : preview?.binary ? <p>此文件无法作为文本预览，可下载后查看。{fileSize(preview.size)}</p> : preview && <>
           <pre aria-label="文件内容">{preview.text || "（空文件）"}</pre>

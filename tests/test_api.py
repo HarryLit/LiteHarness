@@ -155,14 +155,19 @@ class APITests(unittest.TestCase):
                     ("images", ("green.png", pictures[2], "image/png")),
                 ]))
                 self.assertEqual(result[-1]["type"], "done")
-                blocks = requests[0]["messages"][-1]["content"][1:]
-                self.assertEqual([base64.b64decode(block["image_url"]["url"].split(",", 1)[1]) for block in blocks], pictures)
+                blocks = requests[0]["messages"][-1]["content"]
+                self.assertEqual(blocks[0], {"type": "text", "text": "比较图片"})
+                self.assertEqual([blocks[i]["text"] for i in (1, 3, 5)], ["Image 1:", "Image 2:", "Image 3:"])
+                self.assertEqual([base64.b64decode(blocks[i]["image_url"]["url"].split(",", 1)[1]) for i in (2, 4, 6)], pictures)
             with TestClient(create_app(root, model=model)) as client:
                 history = client.get(f"/api/threads/{identifier}/messages").json()["messages"]
+                self.assertEqual(history[0]["content"], "比较图片")
                 self.assertEqual([client.get(url).content for url in history[0]["images"]], pictures)
                 result = events(client.post("/api/chat", data={"thread_id": identifier, "message": "继续"}))
                 self.assertEqual(result[-1]["type"], "done")
-                self.assertEqual(len(requests[-1]["messages"][1]["content"]), 4)
+                restored = requests[-1]["messages"][1]["content"]
+                self.assertEqual([restored[i]["text"] for i in (1, 3, 5)], ["Image 1:", "Image 2:", "Image 3:"])
+                self.assertEqual([base64.b64decode(restored[i]["image_url"]["url"].split(",", 1)[1]) for i in (2, 4, 6)], pictures)
 
     def test_model_capacity_error_is_terminal_and_next_request_can_run(self):
         with TemporaryDirectory() as directory, scripted_model([[{"content": "恢复成功"}]]) as (model, requests):
@@ -308,7 +313,8 @@ class APITests(unittest.TestCase):
                 result = events(client.post("/api/chat", data={"thread_id": identifier, "message": "看一下"}, files={"image": ("red.png", image.getvalue(), "image/png")}))
                 self.assertEqual(result[-1]["type"], "done")
                 content = requests[0]["messages"][-1]["content"]
-                url = content[1]["image_url"]["url"]
+                self.assertEqual(content[1], {"type": "text", "text": "Image 1:"})
+                url = content[2]["image_url"]["url"]
                 self.assertEqual(base64.b64decode(url.split(",", 1)[1]), image.getvalue())
                 history = client.get(f"/api/threads/{identifier}/messages").json()
                 reference = history["messages"][0]["images"][0]
@@ -324,7 +330,7 @@ class APITests(unittest.TestCase):
                 self.assertEqual(client.get(reference).content, image.getvalue())
                 result = events(client.post("/api/chat", data={"thread_id": identifier, "message": "继续看图"}))
                 self.assertEqual(result[-1]["type"], "done")
-                self.assertEqual(requests[-1]["messages"][1]["content"][1]["image_url"]["url"], url)
+                self.assertEqual(requests[-1]["messages"][1]["content"][2]["image_url"]["url"], url)
 
     def test_invalid_inputs_and_unknown_thread(self):
         with TemporaryDirectory() as directory, scripted_model([]) as (model, requests):

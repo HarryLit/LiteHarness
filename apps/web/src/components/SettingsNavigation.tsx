@@ -1,4 +1,4 @@
-import { ArrowLeft, Brain, BookOpen, Plug } from "lucide-react";
+import { ArrowLeft, Brain, BookOpen, Plug, Settings, Search, Database } from "lucide-react";
 import { Link } from "react-router";
 
 export default function SettingsNavigation({
@@ -18,6 +18,8 @@ export default function SettingsNavigation({
         ["/settings", "长期记忆", Brain],
         ["/settings/skills", "Skills", BookOpen],
         ["/settings/mcp", "MCP", Plug],
+        ...(import.meta.env.MODE === "desktop" ? [["/settings/desktop", "模型供应商", Settings],
+          ["/settings/desktop/search", "联网搜索", Search], ["/settings/desktop/embedding", "向量服务", Database]] : []),
       ].map(([href, label, Icon]) => {
         const Component = Icon as typeof Brain;
         return (

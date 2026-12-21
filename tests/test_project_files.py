@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from apps.api.client_environment import is_local_request
+from apps.api.client_environment import DESKTOP_IDENTITY, is_local_request
 from apps.api.host_file_picker import host_file_picker_router
 from apps.api.main import create_app
 from apps.api.write_approvals import PendingApproval, WriteApprovals
@@ -17,6 +17,26 @@ from test_agent import scripted_model
 
 
 class ProjectFilesTests(unittest.TestCase):
+    def test_desktop_chat_respects_selected_permission_mode(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            app = create_app(Path(directory), model=model)
+
+            @app.middleware("http")
+            async def desktop_identity(request, call_next):
+                request.scope["liteharness.desktop_identity"] = DESKTOP_IDENTITY
+                return await call_next(request)
+
+            with TestClient(app) as client, \
+                    patch.object(app.state.runtime.store, "get", return_value=object()), \
+                    patch.object(app.state.runtime, "start", return_value=None) as start:
+                for requested, expected in ((None, False), ("workspace", False), ("full_access", True)):
+                    data = {"thread_id": "test", "message": "hello"}
+                    if requested is not None:
+                        data["permission_mode"] = requested
+                    self.assertEqual(client.post("/api/chat", data=data).status_code, 409)
+                    self.assertEqual(start.call_args.kwargs["full_access"], expected)
+                    self.assertTrue(start.call_args.kwargs["local_client"])
+
     def test_host_picker_folder_changes_are_confined_to_workspace(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

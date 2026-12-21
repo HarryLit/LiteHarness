@@ -22,11 +22,13 @@ class EmbeddingProvider:
 
 PROVIDERS = {
     "openai": EmbeddingProvider("https://api.openai.com/v1", "OPENAI_API_KEY", "text-embedding-3-small",
-                                {"text-embedding-3-small": 1536, "text-embedding-3-large": 3072}, True),
+                                {"text-embedding-3-small": 1536, "text-embedding-3-large": 3072,
+                                 "text-embedding-ada-002": 1536}, True),
     "dashscope": EmbeddingProvider("https://dashscope.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY",
                                   "text-embedding-v4", {"text-embedding-v4": 1024, "text-embedding-v3": 1024,
                                                         "qwen3.7-text-embedding": 1024,
-                                                        "qwen3.7-text-embedding-flash": 1024}, True),
+                                                        "qwen3.7-text-embedding-flash": 1024,
+                                                        "text-embedding-v2": 1536, "text-embedding-v1": 1536}, True),
     "ollama": EmbeddingProvider("http://127.0.0.1:11434/v1", "", "bge-m3",
                                 {"bge-m3": 1024, "bge-m3:latest": 1024, "qwen3-embedding:0.6b": 1024,
                                  "qwen3-embedding:4b": 2560, "qwen3-embedding:8b": 4096}),
@@ -81,7 +83,13 @@ class EmbeddingConfig:
             dimensions = None
         if dimensions is None or not 1 <= dimensions <= 8192:
             raise ConfigError("EMBEDDING_DIMS 必须是 1 到 8192 的整数，预设模型可留空。")
-        return cls(model, url, dimensions, key, preset.configurable_dimensions and bool(dims) and dimensions != native_dims)
+        send_dimensions = preset.configurable_dimensions and bool(dims) and dimensions != native_dims
+        override = (env.get("EMBEDDING_REQUEST_DIMENSIONS") or "").strip().lower()
+        if override:
+            if override not in ("true", "false"):
+                raise ConfigError("EMBEDDING_REQUEST_DIMENSIONS 必须是 true 或 false。")
+            send_dimensions = override == "true"
+        return cls(model, url, dimensions, key, send_dimensions)
 
     def embed(self, texts: list[str], stopped=lambda: False) -> list[list[float]]:
         vectors = []

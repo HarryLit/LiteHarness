@@ -1,0 +1,12 @@
+{
+  "name": "@liteharness/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "build:ui": "vite build ../web --mode desktop --base ./ --outDir ../desktop/ui --emptyOutDir"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

@@ -21,6 +21,34 @@ import type { Message, RunTiming } from "../api";
 import { api } from "../api";
 import Modal from "./Modal";
 
+function MessageImage({ src, onImage }: { src: string; onImage: (src: string) => void }) {
+  const [displaySrc, setDisplaySrc] = useState(src);
+  useEffect(() => {
+    if (import.meta.env.MODE !== "desktop" || !src.startsWith("/api/")) {
+      setDisplaySrc(src);
+      return;
+    }
+    const abort = new AbortController();
+    let objectUrl: string | undefined;
+    setDisplaySrc("");
+    void fetch(src, { signal: abort.signal }).then((response) => {
+      if (!response.ok) throw new Error("图片加载失败");
+      return response.blob();
+    }).then((blob) => {
+      if (!abort.signal.aborted) {
+        objectUrl = URL.createObjectURL(blob);
+        setDisplaySrc(objectUrl);
+      }
+    }).catch(() => undefined);
+    return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [src]);
+  return <button type="button" className="image-thumbnail" aria-label="放大图片"
+    disabled={!displaySrc} onClick={() => onImage(displaySrc)}>
+    <img className="message-image" src={displaySrc || undefined} alt="上传的图片" />
+    <span><ImageIcon size={13} />查看原图</span>
+  </button>;
+}
+
 const toolDisplayNames = new Map([
   ["search_library", "检索资料库"],
   ["web_search", "联网搜索"],
@@ -422,21 +450,7 @@ export default function MessageView({
   return (
     <article className={`message ${message.role}`}>
       <div className="message-body">
-        {message.images.map((src, index) => (
-          <button
-            type="button"
-            className="image-thumbnail"
-            key={index}
-            aria-label="放大图片"
-            onClick={() => onImage(src)}
-          >
-            <img className="message-image" src={src} alt="上传的图片" />
-            <span>
-              <ImageIcon size={13} />
-              查看原图
-            </span>
-          </button>
-        ))}
+        {message.images.map((src, index) => <MessageImage key={index} src={src} onImage={onImage} />)}
         {thinking && (thinkingHistory ? <HistoryContent state={thinkingHistory}>{thinking}</HistoryContent> : thinking)}
         {message.content && (
           <div className={intermediate ? "markdown execution-message" : "markdown"}>

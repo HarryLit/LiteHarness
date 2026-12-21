@@ -75,4 +75,7 @@ def create_model(
 def create_model_from_settings(settings: ModelSettings, *, http_client: httpx.Client | None = None) -> ChatOpenAI:
     model_config = build_openai_config(settings)
     options = {"stream_usage": True} if settings.provider in {"openai", "deepseek", "dashscope"} else {}
+    if settings.no_auth:
+        # Per-request omission avoids changing shared HTTP clients or other providers.
+        options["model_kwargs"] = {"extra_headers": {"Authorization": openai.Omit()}}
     return CompatibleChatOpenAI(**model_config, **options, http_client=http_client, timeout=30, max_retries=1)

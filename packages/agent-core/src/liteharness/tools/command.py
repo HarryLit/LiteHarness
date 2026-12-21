@@ -12,6 +12,7 @@ from langchain_core.tools import BaseTool, tool
 
 from liteharness.tools.command_output import read_output
 from liteharness.tools.filesystem import resolve_path
+from liteharness.python_executable import child_python
 
 
 def windows_command_line(arguments: list[str]) -> list[str] | str:
@@ -79,7 +80,7 @@ def create_command_tool(workspace: Path, folders: list[str] | None = None, *, ap
         directory = scope.resolve(cwd) if scope else resolve_path(workspace, cwd)
         arguments = list(command)
         if arguments[0].lower() in {"python", "python3", "python.exe", "python3.exe"}:
-            arguments[0] = sys.executable
+            arguments[0] = child_python()
         if approve_command is not None:
             approve_command("执行命令", directory, command=arguments)
         environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}

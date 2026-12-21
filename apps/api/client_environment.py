@@ -7,6 +7,12 @@ from fastapi import Request, HTTPException
 
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
+# An in-process capability, never deserialized from an HTTP header or request.
+DESKTOP_IDENTITY = object()
+
+
+def is_desktop_request(request: Request):
+    return request.scope.get("liteharness.desktop_identity") is DESKTOP_IDENTITY
 
 
 def is_loopback_peer(value):
@@ -20,6 +26,8 @@ def is_loopback_peer(value):
 
 
 def is_local_request(request: Request):
+    if is_desktop_request(request):
+        return True
     if not request.client or not is_loopback_peer(request.client.host) or not request.headers.get("host"):
         return False
     if request.headers.get("sec-fetch-site") == "cross-site":

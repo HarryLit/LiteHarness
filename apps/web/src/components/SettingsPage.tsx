@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useLocation } from "react-router";
+import { Link, useLocation } from "react-router";
 import { Select, Tooltip } from "antd";
 import {
   Brain,
@@ -18,6 +18,7 @@ import CapabilitySettings from "./CapabilitySettings";
 import SettingsNavigation from "./SettingsNavigation";
 import MemoryCollectionControls from "./MemoryCollectionControls";
 import MemoryIndexControls from "./MemoryIndexControls";
+import DesktopSettings, { DesktopServices } from "./DesktopSettings";
 
 type Memory = { id?: string; key: string; content: string; updated_at: string; project_id: string | null;
   manual_group?: string; project_ids?: string[];
@@ -167,6 +168,11 @@ export default function SettingsPage({
     [memory.key, memory.content, memory.id, ...(memory.sources ?? []).map((source) => source.original_text)]
       .some((value) => value?.toLocaleLowerCase().includes(needle)),
   );
+  if (import.meta.env.MODE === "desktop" && ["/settings/desktop", "/settings/desktop/search", "/settings/desktop/embedding"].includes(tab))
+    return <section className="settings-page" aria-label="设置"><div className="settings-layout">
+      <SettingsNavigation onBack={onBack} tab={tab} />{tab === "/settings/desktop" ? <DesktopSettings /> :
+        <DesktopServices key={tab} kind={tab.endsWith("/search") ? "search" : "embedding"} />}
+    </div></section>;
   if (tab === "/settings/skills" || tab === "/settings/mcp")
     return (
       <section className="settings-page" aria-label="设置">
@@ -189,7 +195,8 @@ export default function SettingsPage({
           </div>
           {error && (
             <div className="settings-alert" role="alert">
-              {error}
+              {import.meta.env.MODE === "desktop" && error === "尚未配置记忆向量模型，请设置 EMBEDDING_PROVIDER。" ? "尚未配置记忆向量模型。" : error}
+              {import.meta.env.MODE === "desktop" && /EMBEDDING_PROVIDER|向量模型/.test(error) && <Link className="memory-embedding-link" to="/settings/desktop/embedding">配置向量服务</Link>}
               <button disabled={working} onClick={() => void perform(load)}>
                 重新加载
               </button>

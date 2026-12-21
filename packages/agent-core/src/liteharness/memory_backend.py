@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import openai
 from dotenv import dotenv_values
 
 from liteharness.embedding import EmbeddingConfig
@@ -46,7 +47,10 @@ def memory_llm_config(root: Path):
         # Keep the legacy independent endpoint as a generic Chat Completions service.
         resolved = replace(resolved, provider="", thinking="auto",
                            model_name=resolved.model_name or provider.get("default_model_name", ""))
-    return build_openai_config(resolved)
+    config = build_openai_config(resolved)
+    if resolved.no_auth:
+        config["model_kwargs"] = {"extra_headers": {"Authorization": openai.Omit()}}
+    return config
 
 
 class MemoryLLM:
