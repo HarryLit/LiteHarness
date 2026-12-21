@@ -112,3 +112,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
                         self.assertEqual(c.post("/api/folders/pick").json(), {"path": value})
                 with patch("apps.api.folder_picker.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "unavailable")):
                     self.assertEqual(c.post("/api/folders/pick").status_code, 503)
+                with patch("apps.api.folder_picker.sys.platform", "win32"), patch("apps.api.folder_picker.sys.frozen", True, create=True), \
+                     patch("apps.api.folder_picker.subprocess.run", return_value=subprocess.CompletedProcess([], 0, '{"path": null}', "")) as picker:
+                    self.assertEqual(c.post("/api/folders/pick").json(), {"path": None})
+                    self.assertEqual(picker.call_args.args[0][1:], ["--native-folder-picker"])

@@ -91,6 +91,20 @@ def build_openai_config(settings: ModelSettings) -> OpenAICompatibleConfig:
         if model_config.get("api") == "responses":
             config["use_responses_api"] = True
     apply_thinking_config(config, settings, provider_config)
+    if settings.thinking_parameters is not None:
+        parameters = settings.thinking_parameters
+        if set(parameters) - {"reasoning_effort", "extra_body"}:
+            raise ConfigError("自定义思考参数无效。")
+        if "reasoning_effort" in parameters:
+            effort = parameters["reasoning_effort"]
+            if not isinstance(effort, str) or not effort.strip():
+                raise ConfigError("自定义思考强度无效。")
+            config["reasoning_effort"] = effort
+        if "extra_body" in parameters:
+            body = parameters["extra_body"]
+            if not isinstance(body, dict):
+                raise ConfigError("自定义思考参数必须是对象。")
+            config["extra_body"] = {**config.get("extra_body", {}), **body}
     return config
 
 

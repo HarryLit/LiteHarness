@@ -1,5 +1,7 @@
 # LiteHarness
 
+The Windows Desktop development build is a separate entry point from CLI and Web Server. See the [Desktop build instructions](apps/desktop/README.md) for prerequisites and current limitations.
+
 LiteHarness is a lightweight personal AI agent framework for chatting, searching information, and working with local files.
 
 ## Features

@@ -5,6 +5,18 @@ import { HashRouter } from "react-router";
 import { ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import "./style.css";
+import { installDesktopTransport } from "./desktopTransport";
+import DesktopBootstrap from "./components/DesktopBootstrap";
+
+const isDesktop = import.meta.env.MODE === "desktop";
+const hasDesktopWindow = isDesktop && (!import.meta.env.DEV || "__TAURI__" in window);
+
+if (isDesktop) {
+  void import("./desktop.css");
+  // In a browser development server, /api is proxied to the isolated Desktop dev backend.
+  // Production builds must always use the private Tauri transport.
+  if (hasDesktopWindow) installDesktopTransport();
+}
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -12,7 +24,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       locale={zhCN}
       theme={{
         token: {
-          colorPrimary: "#3576d8",
+          colorPrimary: "#fc4c12",
           borderRadius: 8,
           fontFamily: "var(--app-font-family)",
           fontSize: 14,
@@ -20,7 +32,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         },
       }}
     >
-      <HashRouter><App /></HashRouter>
+      {hasDesktopWindow && <div className="desktop-titlebar-space">LiteHarness</div>}
+      <HashRouter>{isDesktop ? <DesktopBootstrap /> : <App />}</HashRouter>
     </ConfigProvider>
   </React.StrictMode>,
 );

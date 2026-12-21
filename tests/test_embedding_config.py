@@ -61,6 +61,17 @@ class EmbeddingConfigTests(unittest.TestCase):
                 self.assertEqual(EmbeddingConfig.load(self.env_file).embed(["query"]), [[1.0, 0.0]])
                 self.assertEqual(create.call_args.kwargs.get("dimensions"), 2 if provider == "openai" else None)
 
+    def test_explicit_dimension_option_controls_compatible_request(self):
+        self.configure(EMBEDDING_PROVIDER="custom", EMBEDDING_MODEL="test",
+                       EMBEDDING_BASE_URL="http://127.0.0.1:8001/v1", EMBEDDING_DIMS=2,
+                       EMBEDDING_REQUEST_DIMENSIONS="true")
+        self.assertTrue(EmbeddingConfig.load(self.env_file).request_dimensions)
+        os.environ["EMBEDDING_REQUEST_DIMENSIONS"] = "false"
+        self.assertFalse(EmbeddingConfig.load(self.env_file).request_dimensions)
+        os.environ["EMBEDDING_REQUEST_DIMENSIONS"] = "invalid"
+        with self.assertRaises(ConfigError):
+            EmbeddingConfig.load(self.env_file)
+
     def test_memory_uses_same_llm_defaults_and_reasoning_payload(self):
         self.configure(MODEL_PROVIDER="deepseek", MODEL_API_KEY="test", MODEL_THINKING="none")
         config = memory_llm_config(self.root)

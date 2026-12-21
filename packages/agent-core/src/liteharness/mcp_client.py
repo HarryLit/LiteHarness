@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 from langchain_core.tools import StructuredTool, ToolException
 from mcp import Client, StdioServerParameters, stdio_client
 from pydantic import BaseModel, ConfigDict, Field
+from liteharness.python_executable import child_python
 
 
 class ServerConfig(BaseModel):
@@ -101,7 +102,7 @@ class MCPRegistry:
                 raise ToolException("MCP 所需环境变量未设置。")
             environment[key] = os.environ[key]
         parameters = StdioServerParameters(
-            command=sys.executable if config.command == "${PYTHON}" else config.command,
+            command=child_python() if config.command == "${PYTHON}" else config.command,
             args=config.args, cwd=(self.path.parent / config.cwd).resolve(), env=environment,
         )
         if should_stop():

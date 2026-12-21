@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from openai import APIError
 
 from apps.api.capability_settings import router as capability_settings_router
-from apps.api.client_environment import is_local_request, require_local
+from apps.api.client_environment import is_desktop_request, is_local_request, require_local
 from apps.api.host_file_picker import host_file_picker_router
 from apps.api.library_api import library_error, router as library_router
 from apps.api.memory_api import router as memory_router

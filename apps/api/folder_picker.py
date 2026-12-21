@@ -44,7 +44,8 @@ try:
 finally:
     root.destroy()
 """
-        command = ([sys.executable, "-m", "apps.api.native_folder_picker"] if sys.platform == "win32"
+        command = ([sys.executable, "--native-folder-picker"] if sys.platform == "win32" and getattr(sys, "frozen", False)
+                   else [sys.executable, "-m", "apps.api.native_folder_picker"] if sys.platform == "win32"
                    else [sys.executable, "-c", script])
         result = subprocess.run(command, capture_output=True,
                                 text=True, encoding="utf-8", timeout=300,

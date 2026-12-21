@@ -39,7 +39,12 @@ export default function ModelPicker({
   const budget = model.thinking_budget;
   const editingBudget = choice.thinking.startsWith("budget:");
   const thinkingTitle = model.thinking_title ?? "思考强度";
-  const levels = model.thinking.filter(level => level !== "auto");
+  const explicitLevels = model.thinking.filter(level => level !== "auto");
+  // For custom providers, auto means omitting the reasoning parameter and is a
+  // distinct choice. Built-in defaults already name an explicit level.
+  const levels = import.meta.env.MODE === "desktop" && model.thinking_default === "auto" && explicitLevels.length
+    ? ["auto", ...explicitLevels]
+    : explicitLevels;
   const supportsOptions = levels.length > 1 || Boolean(budget);
   const currentLevel = levels.includes(choice.thinking) ? choice.thinking : model.thinking_default;
   return (
@@ -239,7 +244,8 @@ export default function ModelPicker({
             type="button"
             className="primary-button"
             disabled={
-              !provider.available || !supportsThinking(model, choice.thinking)
+              !provider.available || !(supportsThinking(model, choice.thinking) ||
+                (import.meta.env.MODE === "desktop" && choice.thinking === "auto"))
             }
             onClick={() => {
               onApply(choice);
