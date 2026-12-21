@@ -6,6 +6,7 @@
   ],
   "scripts": {
     "dev:web": "npm run dev --workspace apps/web",
+    "dev:desktop:web": "npm run dev --workspace apps/web -- --mode desktop",
     "build": "npm run build --workspace apps/web"
   },
   "dependencies": {
