@@ -38,3 +38,15 @@ test("向量供应商预设、维度及密钥输入", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("当前维度不受该模型支持");
   await expect(page.getByRole("button", { name: "保存设置" })).toBeDisabled();
 });
+
+test("向量密钥提示显示当前供应商使用的环境变量", async ({ page }) => {
+  const services = { bocha_enabled: false, bocha_key_configured: false, embedding_key_configured: false,
+    embedding_environment_keys: ["DASHSCOPE_API_KEY"],
+    embedding: { enabled: true, provider: "dashscope", model: "text-embedding-v4", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", dimensions: 1024, request_dimensions: true } };
+  await page.route(/\/api\/desktop\/services$/, route => route.fulfill({ json: services }));
+  await page.goto("/#/settings/desktop/embedding");
+  await expect(page.getByLabel("Embedding API Key")).toHaveAttribute("placeholder", "已使用环境变量：DASHSCOPE_API_KEY");
+  await page.getByRole("combobox", { name: "向量供应商" }).click();
+  await page.getByTitle("OpenAI", { exact: true }).last().click();
+  await expect(page.getByLabel("Embedding API Key")).toHaveAttribute("placeholder", "未配置");
+});

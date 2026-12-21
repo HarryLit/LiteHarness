@@ -1,6 +1,7 @@
 import unittest
 
 from apps.desktop.backend.credentials import CredentialStore
+from apps.desktop.backend.dev_server import DevCredentials
 
 
 class Missing(Exception):
@@ -29,6 +30,16 @@ class FakeCredentials:
 
 
 class CredentialsTests(unittest.TestCase):
+    def test_dev_credentials_survive_restart_and_are_isolated(self):
+        backend = FakeCredentials()
+        desktop = CredentialStore(backend)
+        first = DevCredentials(backend)
+        first.save("bocha", "development-secret")
+        self.assertEqual(DevCredentials(backend).read("bocha"), "development-secret")
+        self.assertIsNone(desktop.read("bocha"))
+        desktop.save("bocha", "desktop-secret")
+        self.assertEqual(first.read("bocha"), "development-secret")
+
     def test_round_trip_and_missing(self):
         store = CredentialStore(FakeCredentials())
         self.assertIsNone(store.read("bocha"))

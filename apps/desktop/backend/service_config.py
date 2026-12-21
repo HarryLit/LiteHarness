@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from liteharness.embedding import PROVIDERS
+
 
 @dataclass(frozen=True)
 class EmbeddingSettings:
@@ -12,6 +14,21 @@ class EmbeddingSettings:
     base_url: str = ""
     dimensions: int | None = None
     request_dimensions: bool = False
+
+
+def embedding_environment_key_name(provider: str, environment) -> str | None:
+    """Return the first configured environment variable for this provider."""
+    preset = PROVIDERS.get(provider)
+    for name in ("EMBEDDING_API_KEY", preset.key_env if preset else ""):
+        if name and (environment.get(name) or "").strip():
+            return name
+    return None
+
+
+def embedding_environment_key(provider: str, environment) -> str:
+    """Resolve an inherited embedding key using the shared provider conventions."""
+    name = embedding_environment_key_name(provider, environment)
+    return (environment.get(name) or "").strip() if name else ""
 
 
 def validate_embedding(settings: EmbeddingSettings) -> EmbeddingSettings:

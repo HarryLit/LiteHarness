@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from apps.desktop.backend.runner import run
+from apps.desktop.backend.runner import _configure_runtime, run
+from apps.desktop.backend.service_config import EmbeddingSettings, embedding_environment_key_name
 
 
 class Reader:
@@ -30,6 +31,27 @@ class Writer:
 
 
 class DesktopRunnerTests(unittest.IsolatedAsyncioTestCase):
+    def test_embedding_key_precedence_and_provider_fallback(self):
+        from unittest.mock import Mock
+        provider = Mock(default_model="model", base_url="https://example.com/v1", builtin_provider="openai", auth_mode="bearer")
+        services = Mock()
+        services.get.return_value = (False, EmbeddingSettings(True, "dashscope", "text-embedding-v4", "https://example.com/v1", 1024))
+        credentials = Mock()
+        environment = {"EMBEDDING_API_KEY": "generic-key", "DASHSCOPE_API_KEY": "provider-key"}
+        self.assertEqual(embedding_environment_key_name("dashscope", environment), "EMBEDDING_API_KEY")
+        self.assertEqual(embedding_environment_key_name("dashscope", {"DASHSCOPE_API_KEY": "provider-key"}), "DASHSCOPE_API_KEY")
+        self.assertIsNone(embedding_environment_key_name("openai", {"DASHSCOPE_API_KEY": "provider-key"}))
+        with patch.dict(os.environ, {}, clear=True):
+            credentials.read.side_effect = lambda name: "saved-key" if name == "embedding" else None
+            _configure_runtime(provider, "id", services, credentials, environment)
+            self.assertEqual(os.environ["EMBEDDING_API_KEY"], "saved-key")
+            credentials.read.return_value = None
+            credentials.read.side_effect = None
+            _configure_runtime(provider, "id", services, credentials, environment)
+            self.assertEqual(os.environ["EMBEDDING_API_KEY"], "generic-key")
+            _configure_runtime(provider, "id", services, credentials, {"DASHSCOPE_API_KEY": "provider-key"})
+            self.assertEqual(os.environ["EMBEDDING_API_KEY"], "provider-key")
+
     async def test_first_launch_has_builtins_and_does_not_inherit_generic_model_key(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MODEL_API_KEY": "ambient-secret", "DEEPSEEK_API_KEY": "", "OPENAI_API_KEY": "", "DASHSCOPE_API_KEY": ""}), \
                 patch("apps.desktop.backend.runner.CredentialStore") as credentials:

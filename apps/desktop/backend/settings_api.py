@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from liteharness.provider_adapter import load_providers_config
 
 from .provider_config import DesktopModel, DesktopProvider, validate_provider
-from .service_config import EmbeddingSettings, validate_embedding
+from .service_config import EmbeddingSettings, embedding_environment_key, validate_embedding
 from .provider_credentials import provider_key
 
 
@@ -176,7 +176,9 @@ def router(providers, credentials, services=None, environment=None):
         def public_services():
             bocha, embedding = services.get()
             return {"bocha_enabled": bocha, "bocha_key_configured": credentials.read("bocha") is not None,
-                    "embedding": asdict(embedding), "embedding_key_configured": credentials.read("embedding") is not None}
+                    "embedding": asdict(embedding), "embedding_key_configured": credentials.read("embedding") is not None,
+                    "embedding_environment_keys": [name for name in ("EMBEDDING_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY")
+                                                   if (environment or {}).get(name, "").strip()]}
 
         @routes.get("/services")
         async def get_services():
@@ -203,6 +205,7 @@ def router(providers, credentials, services=None, environment=None):
                 validate_embedding(embedding)
                 old = {key: credentials.read(key) for key, _, _ in changes}
                 effective_key = value.embedding_key if value.embedding_key is not None else (None if value.clear_embedding_key else old["embedding"])
+                effective_key = effective_key or embedding_environment_key(embedding.provider, environment or {})
                 if embedding.enabled and not effective_key:
                     parsed = urlsplit(embedding.base_url)
                     local_no_key = embedding.provider in {"ollama", "custom"} and parsed.hostname in {"localhost", "127.0.0.1", "::1"}

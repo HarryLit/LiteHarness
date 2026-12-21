@@ -29,6 +29,7 @@ test("博查密钥可立即清除且不保存其他草稿", async ({ page }) => 
   await page.goto("/#/settings/desktop/search");
   await expect(page.getByRole("link", { name: /获取 API Key/ })).toHaveAttribute("href", "https://open.bochaai.com/api-keys");
   const key = page.getByLabel("博查 API Key");
+  await expect(key).toHaveAttribute("placeholder", "已设置，留空表示不修改");
   await key.fill("draft-key");
   await page.getByRole("button", { name: "清除已保存的密钥" }).click();
   await expect(page.getByRole("status")).toContainText("已清除保存的密钥");

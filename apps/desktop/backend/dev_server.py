@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from apps.api.client_environment import DESKTOP_IDENTITY, is_loopback_peer
 from apps.desktop.backend.model_registry import DesktopModelRegistry
+from apps.desktop.backend.credentials import CredentialStore
 from apps.desktop.backend.provider_store import ProviderStore
 from apps.desktop.backend.runner import _configure_runtime, _isolate_environment
 from apps.desktop.backend.settings_api import router
@@ -20,25 +21,37 @@ from apps.desktop.backend.settings_store import SettingsStore
 
 
 class DevCredentials:
-    """Ephemeral credentials, never shared with Windows Credential Manager."""
+    """Development credentials use a separate Windows Credential Manager namespace."""
 
-    def __init__(self):
-        self.values = {}
+    class WindowsStore(CredentialStore):
+        @staticmethod
+        def _target(identifier):
+            return CredentialStore._target(identifier).replace("LiteHarness/Desktop/", "LiteHarness/DesktopDev/", 1)
+
+    def __init__(self, backend=None):
+        self.store = self.WindowsStore(backend) if os.name == "nt" or backend is not None else None
+        self.values = {} if self.store is None else None
 
     def read(self, identifier):
+        if self.store is not None:
+            return self.store.read(identifier)
         return self.values.get(identifier)
 
     def save(self, identifier, value):
+        if self.store is not None:
+            return self.store.save(identifier, value)
         if not value or len(value.encode("utf-16-le")) > 2560:
             raise ValueError("凭据不能为空或过长。")
         self.values[identifier] = value
 
     def delete(self, identifier):
+        if self.store is not None:
+            return self.store.delete(identifier)
         return self.values.pop(identifier, None) is not None
 
 
 def create_dev_app(root: Path):
-    names = ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY")
+    names = ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY", "EMBEDDING_API_KEY")
     environment = {name: os.environ.get(name, "") for name in names}
     _isolate_environment()
     providers = ProviderStore(root / "desktop-providers.sqlite")
