@@ -5,7 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 
 
 class AttachmentStore:
@@ -38,8 +38,12 @@ class AttachmentStore:
                 prepared.append(message)
                 continue
             content = []
+            image_number = 0
             for block in message.content:
                 if isinstance(block, dict) and block.get("type") == "image_url":
+                    if isinstance(message, HumanMessage):
+                        image_number += 1
+                        content.append({"type": "text", "text": f"Image {image_number}:"})
                     url = block["image_url"]["url"]
                     if url.startswith("/api/attachments/"):
                         identifier = url.removeprefix("/api/attachments/")
