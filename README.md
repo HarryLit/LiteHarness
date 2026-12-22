@@ -2,6 +2,8 @@
 
 LiteHarness 是一个面向个人的轻量级 AI Agent 框架，可以用来聊天、查询资料和处理本地文件。
 
+[官网](https://liteharness.com/) · [在线体验](https://chat.liteharness.com/agent-liteharness-web/)
+
 ## 主要功能
 
 - **对话与项目**：提供 Web 和 CLI 入口，支持用斜杠命令操作对话。Web 支持图片输入、流式回复和按项目管理会话与工作目录。
