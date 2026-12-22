@@ -1,8 +1,8 @@
 # LiteHarness
 
-The Windows Desktop development build is a separate entry point from CLI and Web Server. See the [Desktop build instructions](apps/desktop/README.md) for prerequisites and current limitations.
-
 LiteHarness is a lightweight personal AI agent framework for chatting, searching information, and working with local files.
+
+[Official website](https://liteharness.com/) · [Live demo](https://chat.liteharness.com/agent-liteharness-web/)
 
 ## Features
 
@@ -70,6 +70,8 @@ To start the CLI instead:
 ## Build a deployment package
 
 From the repository root on Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_release.ps1`. The output is written to `dist/release` and includes the core and API wheels, Web static archive, and dependency lock file.
+
+Windows Desktop uses Tauri and WebView2 and has its own entry point alongside the CLI and Web Server. See the [Desktop build instructions](apps/desktop/README.md) for how to build a development candidate and for its current limitations.
 
 On Linux or WSL, install the wheels and locked dependencies in a virtual environment and extract the Web archive into a separate directory. When starting `python -m uvicorn apps.api.main:app`, set `LITEHARNESS_STATE_DIR` to the directory containing `.env`, data, workspaces, skills, and custom commands. Set `LITEHARNESS_WEB_DIR` to the extracted Web directory.
 
