@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="downloadTitle">Download LiteHarness Desktop</title>
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="assets/logo.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+  <script src="locale.js" defer></script>
+</head>
+<body class="download-screen">
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" data-locale-link target="_blank" rel="noopener"><img src="assets/logo.png" alt="" width="30" height="30">LiteHarness</a>
+      <nav class="header-actions" aria-label="Main navigation" data-i18n-label="navigation">
+        <a class="language-switch" href="?locale=zh" aria-label="切换为简体中文" hreflang="zh-CN" lang="zh-CN"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18m-9-9a15 15 0 0 1 0 18m0-18a15 15 0 0 0 0 18"/></svg><span>中文</span></a>
+        <a class="github-link" href="https://github.com/HarryLit/LiteHarness" target="_blank" rel="noopener" aria-label="View source on GitHub" data-i18n-label="github"><svg class="github-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38l-.01-1.49c-2.23.48-2.7-.95-2.7-.95-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.81.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.96 0-.87.31-1.59.82-2.15-.08-.2-.36-1.01.08-2.12 0 0 .67-.21 2.2.82A7.66 7.66 0 0 1 8 3.85c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.11.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.08-1.87 3.75-3.65 3.95.29.25.54.74.54 1.49l-.01 2.2c0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap download-page">
+    <section class="download-status" aria-labelledby="download-title">
+      <img class="download-mark" src="assets/logo.png" alt="" width="68" height="68">
+      <h1 id="download-title"><span data-i18n="thanks">Thanks for downloading</span> <span>LiteHarness</span></h1>
+      <p class="download-instructions">
+        <span data-i18n="downloadStatus">If the download does not start automatically,</span>
+        <a id="download-installer" href="https://github.com/HarryLit/LiteHarness/releases/download/release-0.1.0/LiteHarness.Desktop_0.1.0_x64-setup.exe" target="_blank" rel="noopener"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg> <span data-i18n="manualDownload">download it manually</span></a>
+      </p>
+      <p class="download-next" data-i18n="installNext">When the download finishes, open the installer to get started.</p>
+      <p class="download-details">
+        <span data-i18n="versionMeta">Windows x64 · 0.1.0 preview</span>
+        <a href="https://github.com/HarryLit/LiteHarness/releases/tag/release-0.1.0" target="_blank" rel="noopener"><span data-i18n="releaseNotes">Release notes</span> <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 5h6v6m0-6-9 9m9 0v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/></svg></a>
+      </p>
+    </section>
+  </main>
+
+  <script>
+    const installer = document.getElementById("download-installer");
+    const downloadFrame = document.createElement("iframe");
+    downloadFrame.hidden = true;
+    downloadFrame.src = installer.href;
+    document.body.append(downloadFrame);
+  </script>
+</body>
+</html>
