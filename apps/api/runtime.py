@@ -32,7 +32,7 @@ from liteharness.projects import DEFAULT_PROJECT_ID
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report, request_usage
 from liteharness.context_limits import context_steps, output_steps
 from liteharness.api_logger import LLMApiLogger
-from liteharness.config import ConfigError, load_api_log_sse, load_model_max_concurrent_requests
+from liteharness.config import DEFAULT_AGENT_MAX_STEPS, ConfigError, load_api_log_sse, load_model_max_concurrent_requests
 from liteharness.graph import RunCancelled, create_agent_graph
 from liteharness.messages import thinking_text
 from liteharness.model_calls import ModelCallRunner
@@ -197,7 +197,7 @@ class AgentRuntime:
         self.previews: dict[str, dict] = {}
 
     def config(self, thread_id: str) -> dict:
-        return {"configurable": {"thread_id": thread_id}, "recursion_limit": 40}
+        return {"configurable": {"thread_id": thread_id}, "recursion_limit": DEFAULT_AGENT_MAX_STEPS}
 
     def delete_thread(self, thread_id: str) -> str:
         with self.lock:

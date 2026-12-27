@@ -67,6 +67,8 @@ Web 输入框下方可切换工具权限。默认「工作空间」会询问外�
 .\.venv\Scripts\python.exe .\apps\cli\main.py
 ```
 
+CLI、Web 和 Desktop 默认每轮最多执行 200 个 Agent 步骤。CLI 可通过 `--max-steps` 覆盖默认值。
+
 ## 构建部署包
 
 在 Windows 仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_release.ps1`。输出在 `dist/release`，包括核心 wheel、API wheel、Web 静态归档和依赖锁文件。

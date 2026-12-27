@@ -67,6 +67,8 @@ To start the CLI instead:
 .\.venv\Scripts\python.exe .\apps\cli\main.py
 ```
 
+The CLI, Web, and Desktop default to a limit of 200 agent steps per turn. Use `--max-steps` to override the CLI limit.
+
 ## Build a deployment package
 
 From the repository root on Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_release.ps1`. The output is written to `dist/release` and includes the core and API wheels, Web static archive, and dependency lock file.
