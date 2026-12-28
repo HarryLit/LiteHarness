@@ -12,11 +12,44 @@ from starlette.requests import Request
 from apps.api.client_environment import DESKTOP_IDENTITY, is_local_request
 from apps.api.host_file_picker import host_file_picker_router
 from apps.api.main import create_app
+from apps.api.runtime import Run
 from apps.api.write_approvals import PendingApproval, WriteApprovals
+from liteharness.workspaces import OutsideWorkspace
 from test_agent import scripted_model
 
 
 class ProjectFilesTests(unittest.TestCase):
+    def test_permission_updates_tools_already_bound_to_child_run(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory).resolve()
+            workspace = root / "workspace"
+            workspace.mkdir(exist_ok=True)
+            outside = root / "outside.txt"
+            outside.write_text("permission test", encoding="utf-8")
+            app = create_app(root, model=model)
+            with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+                runtime = app.state.runtime
+                run = Run("test", model, runtime.registry.default, local_client=True)
+                child = Run("child", model, run.choice, parent=run)
+                runtime.runs[run.id] = run
+                tools = runtime.scoped_tools([str(workspace)], full_access=child.current_full_access, approve=child.approve)
+                read_file = next(tool for tool in tools if tool.name == "read_file")
+                endpoint = f"/api/runs/{run.id}/permission"
+                arguments = {"path": str(outside)}
+                try:
+                    with self.assertRaises(OutsideWorkspace):
+                        read_file.invoke(arguments)
+                    self.assertEqual(client.patch(endpoint, json={"permission_mode": "full_access"},
+                                                  headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+                    self.assertEqual(client.patch(endpoint, json={"permission_mode": "full_access"}).status_code, 200)
+                    self.assertIn("permission test", str(read_file.invoke(arguments)))
+                    self.assertEqual(run.events.read(None)[1][0]["permission_mode"], "full_access")
+                    self.assertEqual(client.patch(endpoint, json={"permission_mode": "workspace"}).status_code, 200)
+                    with self.assertRaises(OutsideWorkspace):
+                        read_file.invoke(arguments)
+                finally:
+                    runtime.runs.pop(run.id)
+
     def test_desktop_chat_respects_selected_permission_mode(self):
         with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
             app = create_app(Path(directory), model=model)

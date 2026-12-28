@@ -34,7 +34,8 @@ def create_file_tools(workspace: Path, folders: list[str] | None = None, *,
     from liteharness.workspaces import OutsideWorkspace, WorkspaceScope
     scope = WorkspaceScope(folders) if folders else None
     def resolve(path, folder="", *, write=False):
-        return scope.resolve(path, folder, explicit=write, full_access=full_access) if scope else resolve_path(workspace, path)
+        allowed = full_access() if callable(full_access) else full_access
+        return scope.resolve(path, folder, explicit=write, full_access=allowed) if scope else resolve_path(workspace, path)
     edit_lock = threading.Lock()
 
     def prepare_write(path, folder, *, replacing=False):
@@ -184,7 +185,7 @@ def create_file_tools(workspace: Path, folders: list[str] | None = None, *,
         for file_path in files():
             try:
                 if scope:
-                    scope.resolve(str(file_path))
+                    resolve(str(file_path))
                 with file_path.open(encoding="utf-8-sig") as file:
                     for number, line in enumerate(file, start=1):
                         if query in line:

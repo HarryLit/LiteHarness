@@ -1,4 +1,4 @@
-"""In-memory approvals for one root run and its delegated work."""
+"""Pending requests belong to a run. Reusable grants belong to a conversation."""
 
 import threading
 import time
@@ -21,19 +21,24 @@ class PendingApproval:
         return {"id": self.id, "operation": self.operation, "target": str(self.target),
                 "child": self.child, "command": self.command}
 
+    def grant_key(self):
+        if self.command is not None:
+            return self.operation, self.target, tuple(self.command)
+        return self.operation, self.target.parent, None
+
 
 class WriteApprovals:
-    def __init__(self):
+    def __init__(self, grants=None):
         self.lock = threading.Lock()
         self.pending: dict[str, PendingApproval] = {}
-        self.directories: set[tuple[Path, str]] = set()
+        self.grants = grants if grants is not None else set()
 
-    def ask(self, operation, target, *, child, stopped, command=None):
+    def ask(self, operation, target, *, child, stopped, command=None, full_access=lambda: False):
         if stopped():
             raise ValueError("任务已停止。")
         entry = PendingApproval(operation, target, child, command)
         with self.lock:
-            if command is None and (target.parent, operation) in self.directories:
+            if full_access() or entry.grant_key() in self.grants:
                 return
             self.pending[entry.id] = entry
         deadline = time.monotonic() + 120
@@ -41,6 +46,10 @@ class WriteApprovals:
             while not entry.ready.wait(0.2):
                 if stopped() or time.monotonic() >= deadline:
                     raise ValueError("授权已取消或超时。")
+                with self.lock:
+                    if entry.decision is None and full_access():
+                        entry.decision = "once"
+                        return
             if stopped() or entry.decision == "deny":
                 raise ValueError("操作未获授权。")
         finally:
@@ -54,10 +63,15 @@ class WriteApprovals:
     def decide(self, identifier, decision):
         with self.lock:
             entry = self.pending.get(identifier)
-            if entry is None or entry.decision is not None or (decision == "directory" and entry.command is not None):
+            if entry is None or entry.decision is not None:
                 return False
-            if decision == "directory":
-                self.directories.add((entry.target.parent, entry.operation))
-            entry.decision = decision
-            entry.ready.set()
+            if decision == "conversation":
+                key = entry.grant_key()
+                self.grants.add(key)
+                matching = [item for item in self.pending.values() if item.decision is None and item.grant_key() == key]
+            else:
+                matching = [entry]
+            for item in matching:
+                item.decision = decision
+                item.ready.set()
             return True

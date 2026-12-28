@@ -721,7 +721,10 @@ export default function App() {
           conversationId={chat.selected}
           permissionMode={chat.permissionMode}
           fullAccessAllowed={chat.fullAccessAllowed}
-          onPermissionChange={chat.setPermissionMode}
+          onPermissionChange={(mode) => {
+            void chat.setPermissionMode(mode).catch((failure) => chat.setError(failure.message));
+          }}
+          permissionChangeDisabled={chat.permissionChangeDisabled}
           projectControl={<ProjectWorkspace projects={chat.projects} projectId={chat.activeProjectId} locked={chat.projectLocked} disabled={!chat.connected || chat.loading || chat.historyLoading} onChange={(id) => void chat.chooseConversationProject(id)} />}
           contextControl={
             <ContextControl usage={chat.contextUsage} open={contextOpen} onOpenChange={setContextOpen} disabled={!chat.connected || compactingThread !== null}>
@@ -761,7 +764,12 @@ export default function App() {
           onImage={setImage}
           onError={chat.setError}
         />
-        {chat.writeApprovalsAllowed && chat.approvalRunId && <WriteApproval key={chat.approvalRunId} runId={chat.approvalRunId} />}
+        {chat.writeApprovalsAllowed && chat.approvalRunId && <WriteApproval
+          key={chat.approvalRunId}
+          runId={chat.approvalRunId}
+          onFullAccess={chat.fullAccessAllowed && chat.permissionMode === "workspace"
+            ? () => chat.setPermissionMode("full_access") : undefined}
+        />}
         {commandHelp && <Modal title="斜杠命令" onClose={() => setCommandHelp(false)}>
           <dl className="slash-help">{commands.map((command) => <div key={command.name}>
             <dt>{command.usage}</dt><dd>{command.description}</dd>

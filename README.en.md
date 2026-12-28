@@ -53,11 +53,13 @@ Then open the [Web development page](http://127.0.0.1:5173).
 
 When creating or editing a project from a remote Web client, use **Add folder** to browse directories on the backend host. LiteHarness exposes its `workspace` by default. To browse additional locations, set `HOST_FILE_PICKER_ROOTS` in the backend `.env` to a JSON array of absolute paths and restart the backend. For example, use `["/mnt/f/projects"]` on WSL or `["F:/projects"]` on Windows. File names and subdirectories in these locations are visible to users who can access the Web service.
 
-Use the selector below the Web chat input to change tool permissions. The default **Workspace** mode asks for approval before writes outside the workspace and command execution. Local users and authenticated remote operators can approve requests in the Web interface and select **Full access**. The permission mode resets to its default when the page is refreshed.
+Use the selector below the chat input in Web or Desktop to change tool permissions. Changing modes during a run applies to subsequent tool checks. The default **Workspace** mode asks for approval before writes outside the workspace and command execution. Desktop users, local browser users, and authenticated remote operators can approve requests and switch to **Full access**.
+
+You can deny a request, allow it once, or allow matching requests for the conversation. File operations must match the directory and operation type. Commands must match the working directory, executable, and arguments. Conversation approvals apply across turns and expire when the backend restarts.
 
 Remote approvals require HTTPS and `LITEHARNESS_REMOTE_PASSWORD` in the backend `.env`. Restart the backend after setting the password. The browser login username is `operator`. If TLS terminates at a reverse proxy, preserve the public request's Host and pass the HTTPS protocol through a trusted proxy. Desktop and browser control depend on the backend host environment.
 
-For an isolated test instance, set `LITEHARNESS_REMOTE_APPROVAL_TEST_MODE=1` and restart to allow unauthenticated remote approvals over HTTP. This mode retains individual approvals in **Workspace** mode; remote **Full access** remains available only with normal authentication. The test switch is off by default.
+For an isolated test instance, set `LITEHARNESS_REMOTE_APPROVAL_TEST_MODE=1` and restart to allow unauthenticated remote approvals over HTTP. Remote **Full access** is available only with normal authentication. The test switch is off by default.
 
 While the backend is running, tasks continue after the page is refreshed or closed. Return to the conversation to resume viewing the output, or select **Stop task** to cancel the current run. See the [Web task and streaming reconnection design](docs/Web任务与流式重连方案.md) (Chinese).
 

@@ -35,6 +35,19 @@ class BrowserTestModel(BaseChatModel):
 
     def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
         user = next(message for message in reversed(messages) if isinstance(message, HumanMessage))
+        if user.text in {"新建授权文件 A", "新建授权文件 B"}:
+            if isinstance(messages[-1], ToolMessage):
+                output = "文件已写入" if messages[-1].status == "success" else "写入未获批准"
+                yield ChatGenerationChunk(message=AIMessageChunk(content=output))
+            else:
+                target = Path(directory.name) / "conversation-approval-output"
+                target.mkdir(exist_ok=True)
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "write_file", "args": json.dumps({
+                        "folder": str(target), "path": user.text[-1] + ".txt", "content": "approved",
+                    }), "id": f"approval-{user.id}", "index": 0,
+                }]))
+            return
         if user.text in {"验证子任务写入审批", "写入外部测试文件", "验证完全权限", "完全权限外部写入"}:
             child = user.text in {"写入外部测试文件", "完全权限外部写入"}
             full_access = user.text in {"验证完全权限", "完全权限外部写入"}

@@ -259,6 +259,30 @@ test("子 Agent 写入外部文件前在主会话等待授权", async ({ page })
   await expect(page.getByText("文件已写入", { exact: true })).toBeVisible();
 });
 
+test("同类授权延续到下一轮，覆盖文件仍需审批并可切换权限", async ({ page }) => {
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const dialog = page.getByRole("dialog", { name: "操作授权" });
+  const replies = page.getByText("文件已写入", { exact: true });
+  async function send(text: string) {
+    await expect(page.getByRole("button", { name: "停止任务" })).toHaveCount(0);
+    await input.fill(text);
+    await input.press("Enter");
+  }
+  await send("新建授权文件 A");
+  await expect(dialog).toContainText("申请创建文件");
+  await dialog.getByRole("button", { name: "本对话允许同类请求" }).click();
+  await expect(replies).toHaveCount(1);
+  await send("新建授权文件 B");
+  await expect(replies).toHaveCount(2);
+  await expect(dialog).toHaveCount(0);
+  await send("新建授权文件 B");
+  await expect(dialog).toContainText("申请覆盖文件");
+  await dialog.getByRole("button", { name: "切换为完全权限" }).click();
+  await expect(replies).toHaveCount(3);
+  await expect(page.locator(".composer-permission")).toContainText("完全权限");
+});
+
 test("刷新后接回同一轮长回复，关闭页面后仍可完成", async ({ page, request }) => {
   let submissions = 0;
   page.on("request", (outgoing) => {
@@ -297,7 +321,8 @@ test("完全权限由子 Agent 继承，外部写入和命令无需弹窗", asyn
   const input = page.getByRole("textbox", { name: "消息", exact: true });
   await input.fill("验证完全权限");
   await input.press("Enter");
-  await expect(page.getByText("完全权限写入并核对成功", { exact: true })).toBeVisible();
+  const reply = page.getByRole("region", { name: "AI 回复" });
+  await expect(reply.getByText("完全权限写入并核对成功", { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("dialog", { name: "操作授权" })).toHaveCount(0);
   await expect(page.locator(".composer-permission")).toContainText("完全权限");
   await page.reload();

@@ -91,7 +91,10 @@ export type Message = {
   run?: RunTiming;
 };
 
+export type PermissionMode = "workspace" | "full_access";
+
 export type RunEvent = {
+  permission_mode?: PermissionMode;
   status?: string;
   type: string;
   run_id?: string;

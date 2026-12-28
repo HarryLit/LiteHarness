@@ -78,7 +78,11 @@ class SlashCommandInput(BaseModel):
 
 
 class WriteDecision(BaseModel):
-    decision: Literal["once", "directory", "deny"]
+    decision: Literal["once", "conversation", "deny"]
+
+
+class RunPermission(BaseModel):
+    permission_mode: Literal["workspace", "full_access"]
 
 
 def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, web_dir: Path | None = None) -> FastAPI:
@@ -134,6 +138,23 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
         if not run_approvals(run_id, request).decide(approval_id, body.decision):
             raise HTTPException(409, "此审批已处理或选项无效。")
         return {"ok": True}
+
+    @app.patch("/api/runs/{run_id}/permission")
+    def change_run_permission(run_id: str, body: RunPermission, request: Request):
+        if not (is_local_request(request) or is_remote_operator(request)):
+            raise HTTPException(403, "修改任务权限需要本机访问或远程操作员登录。")
+        runtime = request.app.state.runtime
+        with runtime.lock:
+            run = runtime.runs.get(run_id)
+            if run is None or run.parent is not None or run.stopped():
+                raise HTTPException(404, "当前任务已结束。")
+            if run.local_client:
+                require_local(request)
+            if not run.approval_enabled:
+                raise HTTPException(403, "当前任务不支持修改权限。")
+            run.full_access = body.permission_mode == "full_access"
+            run.emit("permission", permission_mode=body.permission_mode)
+        return body
 
     @app.get("/api/commands")
     def list_commands():

@@ -1629,6 +1629,7 @@ summary::-webkit-details-marker {
   gap: 9px;
   margin-top: 22px;
 }
+.write-approval-modal .modal-actions { flex-wrap: wrap; }
 .primary-button,
 .secondary-button {
   color: #4d5055;

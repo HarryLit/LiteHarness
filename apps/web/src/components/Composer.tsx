@@ -57,6 +57,7 @@ export const Composer = forwardRef<
     permissionMode: PermissionMode;
     fullAccessAllowed: boolean;
     onPermissionChange: (mode: PermissionMode) => void;
+    permissionChangeDisabled: boolean;
     model: string;
     thinking?: string;
     onSelectModel: () => void;
@@ -90,6 +91,7 @@ export const Composer = forwardRef<
     permissionMode,
     fullAccessAllowed,
     onPermissionChange,
+    permissionChangeDisabled,
     model,
     thinking,
     onSelectModel,
@@ -386,7 +388,7 @@ export const Composer = forwardRef<
                 variant="borderless"
                 virtual={false}
                 value={permissionMode}
-                disabled={disabled || busy || !online}
+                disabled={permissionChangeDisabled || !online}
                 options={[
                   {
                     value: "workspace",

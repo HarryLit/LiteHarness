@@ -109,13 +109,21 @@ class Run:
     def approval_enabled(self) -> bool:
         return self.local_client or self.remote_operator
 
-    def approve(self, operation, target, *, command=None):
+    def root_run(self):
         root = self
         while root.parent is not None:
             root = root.parent
+        return root
+
+    def current_full_access(self):
+        return self.root_run().full_access
+
+    def approve(self, operation, target, *, command=None):
+        root = self.root_run()
         if not root.approval_enabled:
             raise ValueError("此操作需要本机授权或远程操作员登录。")
-        root.approvals.ask(operation, target, child=self is not root, stopped=self.stopped, command=command)
+        root.approvals.ask(operation, target, child=self is not root, stopped=self.stopped,
+                           command=command, full_access=self.current_full_access)
 
     def stopped(self):
         return self.stop.is_set() or self.timed_out() or (self.parent is not None and self.parent.stopped())
@@ -195,6 +203,7 @@ class AgentRuntime:
         self.lock = threading.Lock()
         self.maintenance: set[str] = set()
         self.previews: dict[str, dict] = {}
+        self.approval_grants: dict[tuple[str, bool], set] = {}
 
     def config(self, thread_id: str) -> dict:
         return {"configurable": {"thread_id": thread_id}, "recursion_limit": DEFAULT_AGENT_MAX_STEPS}
@@ -217,6 +226,8 @@ class AgentRuntime:
             with self.lock:
                 for target in targets:
                     self.previews.pop(target, None)
+                    self.approval_grants.pop((target, True), None)
+                    self.approval_grants.pop((target, False), None)
             return "deleted"
         finally:
             with self.lock:
@@ -286,7 +297,7 @@ class AgentRuntime:
     def scoped_tools(self, folders, *, client_ip=None, local_client=False, approve=None, full_access=False):
         workspace = Path(folders[0])
         local = [*create_file_tools(workspace, folders, approve_write=approve, full_access=full_access),
-                 create_command_tool(workspace, None if full_access else folders, approve_command=approve)]
+                 create_command_tool(workspace, folders, approve_command=approve, full_access=full_access)]
         replacements = {tool.name: tool for tool in local}
         location = create_location_tool(client_ip, allow_egress_lookup=local_client)
         replacements[location.name] = location
@@ -472,7 +483,7 @@ class AgentRuntime:
         run = Run(thread_id, parent.model if parent else self.selected_model(selected), selected,
                   client_ip=client_ip, local_client=local_client, parent=parent,
                   remote_operator=parent.remote_operator if parent else remote_operator,
-                  full_access=parent.full_access if parent else (local_client or remote_operator) and full_access)
+                  full_access=parent is None and (local_client or remote_operator) and full_access)
         if parent:
             run.budget = parent.budget
             run.root_run_id = parent.root_run_id or parent.id
@@ -492,8 +503,9 @@ class AgentRuntime:
                 return None
             run.project_id = self.store.run(run.id)["project_id"]
             self.previews.pop(thread_id, None)
-        run.worker = threading.Thread(target=self.execute, args=(run, message), daemon=True)
-        with self.lock:
+            if parent is None and run.approval_enabled:
+                run.approvals = WriteApprovals(self.approval_grants.setdefault((thread_id, local_client), set()))
+            run.worker = threading.Thread(target=self.execute, args=(run, message), daemon=True)
             self.runs[run.id] = run
         try:
             run.worker.start()
@@ -558,7 +570,7 @@ class AgentRuntime:
         def prepare(messages):
             messages = hide_previous_searches(messages, {"search_library", "search_memory"})
             values = self.prepare_context(messages, run.project_id, run.folders, core,
-                                          external_write=run.approval_enabled, full_access=run.full_access)
+                                          external_write=run.approval_enabled, full_access=run.current_full_access())
             return interactive.prepare(self.attachments.resolve(values))
 
         def publish_plan(steps):
@@ -596,6 +608,7 @@ class AgentRuntime:
         graph = None
         interactive = None
         run.emit("start", run_id=run.id, thread_id=run.thread_id, project_id=run.project_id,
+                 permission_mode="full_access" if run.current_full_access() else "workspace",
                  run=self.store.run(run.id), message=serialize_message(message),
                  selection={"provider": run.choice.provider, "model": run.choice.model, "thinking": run.choice.thinking})
         try:
@@ -606,7 +619,7 @@ class AgentRuntime:
             interactive = InteractiveTools(self.root / ".env", run.stopped, local=run.local_client,
                 vision=self.registry.model_definition(run.choice).get("vision") is not False)
             tools = [*self.scoped_tools(run.folders, client_ip=run.client_ip, local_client=run.local_client,
-                                        approve=None if run.full_access else run.approve, full_access=run.full_access),
+                                        approve=run.approve, full_access=run.current_full_access),
                 *interactive.tools(), *self.mcp.tools(run.stopped), plan.tool(),
                 *create_memory_tools(self.memory, run.authorization_text, project_id=run.project_id,
                 thread_id=run.thread_id, run_id=run.id, message_id=message.id)]
