@@ -8,9 +8,10 @@ type Approval = {
   target: string;
   child: boolean;
   command: string[] | null;
+  command_rules?: string[];
 };
 
-export default function WriteApproval({ runId, onFullAccess }: { runId: string; onFullAccess?: () => Promise<void> }) {
+export default function WriteApproval({ runId }: { runId: string }) {
   const [requests, setRequests] = useState<Approval[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -51,31 +52,22 @@ export default function WriteApproval({ runId, onFullAccess }: { runId: string; 
     }
   }
 
-  async function switchToFullAccess() {
-    if (!onFullAccess || submitting) return;
-    setSubmitting(true);
-    setError("");
-    try {
-      await onFullAccess();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "切换权限失败。");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   if (!pending) return null;
   return <Modal title="操作授权" onClose={() => void decide("deny")} closeLabel="拒绝并关闭" className="write-approval-modal">
     <p>{pending.child ? "子 Agent" : "主 Agent"}申请{pending.operation}</p>
     <p style={{ overflowWrap: "anywhere" }}>{pending.target}</p>
     {pending.command && <p>该目录是命令的启动位置。命令可能访问其他目录。</p>}
     {pending.command && <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "35vh", overflow: "auto" }}>{JSON.stringify(pending.command, null, 2)}</pre>}
-    <p>{pending.command ? "同类请求指在同一目录运行同一命令和参数。" : "同类请求指在同一目录执行相同类型的文件操作。"}</p>
+    <p>{pending.command
+      ? "始终允许仅适用于本对话中从同一目录启动、符合以下范围的命令。复合命令的每一项都需要授权。"
+      : "始终允许仅适用于本对话中同一目录下的同类文件操作。"}</p>
+    {pending.command && <ul style={{ overflowWrap: "anywhere" }}>
+      {(pending.command_rules ?? ["完整命令与参数"]).map((rule, index) => <li key={index}>{rule}</li>)}
+    </ul>}
     {error && <p role="alert">{error}</p>}
-    {onFullAccess && <button type="button" className="secondary-button" disabled={submitting} onClick={() => void switchToFullAccess()}>切换为完全权限</button>}
     <div className="modal-actions">
       <button type="button" className="secondary-button" disabled={submitting} onClick={() => void decide("deny")}>拒绝</button>
-      <button type="button" className="secondary-button" disabled={submitting} onClick={() => void decide("conversation")}>本对话允许同类请求</button>
+      <button type="button" className="secondary-button" disabled={submitting} onClick={() => void decide("conversation")}>始终允许</button>
       <button type="button" className="primary-button" disabled={submitting} onClick={() => void decide("once")}>允许本次</button>
     </div>
   </Modal>;

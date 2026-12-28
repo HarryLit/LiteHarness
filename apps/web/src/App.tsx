@@ -767,8 +767,6 @@ export default function App() {
         {chat.writeApprovalsAllowed && chat.approvalRunId && <WriteApproval
           key={chat.approvalRunId}
           runId={chat.approvalRunId}
-          onFullAccess={chat.fullAccessAllowed && chat.permissionMode === "workspace"
-            ? () => chat.setPermissionMode("full_access") : undefined}
         />}
         {commandHelp && <Modal title="斜杠命令" onClose={() => setCommandHelp(false)}>
           <dl className="slash-help">{commands.map((command) => <div key={command.name}>

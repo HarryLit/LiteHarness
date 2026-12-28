@@ -1,6 +1,9 @@
 """浏览器集成测试使用的本地 API 服务，执行真实图与 SQLite 持久化。"""
 
 import json
+import os
+import shutil
+import subprocess
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -35,6 +38,61 @@ class BrowserTestModel(BaseChatModel):
 
     def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
         user = next(message for message in reversed(messages) if isinstance(message, HumanMessage))
+        if user.text in {"验证命令审批 A", "验证命令审批 B"}:
+            marker = "approval-" + user.text[-1]
+            if isinstance(messages[-1], ToolMessage):
+                if messages[-1].status == "error":
+                    output = "命令未获授权"
+                else:
+                    result = json.loads(messages[-1].text)
+                    assert result["returncode"] == 0 and result["stdout"].strip() == marker
+                    output = "命令执行成功"
+                yield ChatGenerationChunk(message=AIMessageChunk(content=output))
+            else:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                    "name": "run_command", "args": json.dumps({"command": ["python", "-c", f"print({marker!r})"]}),
+                    "id": f"command-{user.id}", "index": 0,
+                }]))
+            return
+        prefix = "验证前缀审批 "
+        if user.text.startswith(prefix):
+            shell, scenario = user.text.removeprefix(prefix).split()
+            commands = {
+                "short": "git status --short",
+                "branch": "git rev-parse --is-inside-work-tree",
+                "compound": "git status --branch && echo extra",
+                "reordered": "echo extra-edited && git status --short",
+                "opaque": "git status --short > fallback-a.txt",
+                "opaque-change": "git status --short > fallback-b.txt",
+            }
+            if isinstance(messages[-1], ToolMessage):
+                output = "命令未获授权"
+                if messages[-1].status == "success":
+                    result = json.loads(messages[-1].text)
+                    assert result["returncode"] == 0, result
+                    if scenario in {"compound", "reordered"}:
+                        assert "extra" in result["stdout"]
+                    output = "前缀测试执行成功"
+                yield ChatGenerationChunk(message=AIMessageChunk(content=output))
+                return
+            worktree = Path(directory.name, "workspace", "approval-prefix")
+            worktree.mkdir(exist_ok=True)
+            git = shutil.which("git")
+            assert git, "Git is required for command approval browser tests"
+            if not (worktree / ".git").exists():
+                subprocess.run([git, "init", "--quiet", str(worktree)], check=True)
+            if shell == "bash":
+                bash = str(Path(git).parents[1] / "bin" / "bash.exe") if os.name == "nt" else "bash"
+                argv = [bash, "-c", commands[scenario]]
+            elif shell == "cmd":
+                argv = ["cmd", "/c", commands[scenario]]
+            else:
+                argv = commands[scenario].split()
+            yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
+                "name": "run_command", "args": json.dumps({"command": argv, "cwd": "approval-prefix"}),
+                "id": f"command-{user.id}", "index": 0,
+            }]))
+            return
         if user.text in {"新建授权文件 A", "新建授权文件 B"}:
             if isinstance(messages[-1], ToolMessage):
                 output = "文件已写入" if messages[-1].status == "success" else "写入未获批准"
