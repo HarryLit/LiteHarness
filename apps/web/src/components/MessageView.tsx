@@ -10,6 +10,7 @@ import {
   Copy,
   Image as ImageIcon,
   LoaderCircle,
+  Pencil,
   Terminal,
   TriangleAlert,
 } from "lucide-react";
@@ -258,6 +259,7 @@ type MessageViewProps = {
   intermediate?: boolean;
   onImage: (src: string) => void;
   onNotice: (text: string) => void;
+  onEdit?: () => void;
   sources?: Map<string, LibrarySource>;
   onSource?: (source: LibrarySource) => void;
 };
@@ -351,6 +353,7 @@ export default function MessageView({
   intermediate = false,
   onImage,
   onNotice,
+  onEdit,
   sources,
   onSource,
 }: MessageViewProps) {
@@ -479,7 +482,11 @@ export default function MessageView({
               onNotice={onNotice}
             />
           )}
-
+          {onEdit && <Tooltip title="修改提问">
+            <button type="button" className="icon-button" aria-label="修改提问" onClick={onEdit}>
+              <Pencil size={14} />
+            </button>
+          </Tooltip>}
         </div>
       )}
     </article>

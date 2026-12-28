@@ -17,7 +17,7 @@ from langgraph.graph.state import CompiledStateGraph
 from openai import APIConnectionError, APIError, APIStatusError
 
 from liteharness.api_logger import LLMApiLogger
-from liteharness.config import ConfigError, load_api_log_sse, load_model_max_concurrent_requests
+from liteharness.config import DEFAULT_AGENT_MAX_STEPS, ConfigError, load_api_log_sse, load_model_max_concurrent_requests
 from liteharness.commands import CommandCatalog
 from liteharness.graph import RunCancelled, create_agent_graph
 from liteharness.model import create_model
@@ -178,7 +178,9 @@ def stream_agent_reply(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="LiteHarness 命令行 Agent")
-    parser.add_argument("--max-steps", type=int, default=20, help="每轮图执行步数上限，默认 20")
+    parser.add_argument(
+        "--max-steps", type=int, default=DEFAULT_AGENT_MAX_STEPS, help="每轮图执行步数上限，默认 %(default)s"
+    )
     parser.add_argument("--workspace", type=Path, help="文件与命令工具的默认工作目录，默认使用仓库下的 workspace")
     parser.add_argument("--project-id", help="关联已创建项目的 ID，使用该项目的文件夹与记忆；省略时使用默认工作目录")
     args = parser.parse_args()
@@ -210,7 +212,7 @@ def main() -> int:
 def chat(
     model: BaseChatModel,
     *,
-    max_steps: int = 20,
+    max_steps: int = DEFAULT_AGENT_MAX_STEPS,
     workspace: Path | None = None,
     env_file: Path = Path(".env"),
     project_id: str | None = None,

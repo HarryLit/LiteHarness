@@ -58,7 +58,7 @@ def stop_process(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def create_command_tool(workspace: Path, folders: list[str] | None = None, *, approve_command=None) -> BaseTool:
+def create_command_tool(workspace: Path, folders: list[str] | None = None, *, approve_command=None, full_access=False) -> BaseTool:
     from liteharness.workspaces import WorkspaceScope
     scope = WorkspaceScope(folders) if folders else None
 
@@ -77,12 +77,18 @@ def create_command_tool(workspace: Path, folders: list[str] | None = None, *, ap
             raise ValueError("command 必须包含可执行程序及可选参数。")
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds 必须是大于 0 的有限数。")
-        directory = scope.resolve(cwd) if scope else resolve_path(workspace, cwd)
+        def command_directory():
+            allowed = full_access() if callable(full_access) else full_access
+            return scope.resolve(cwd, full_access=allowed) if scope else resolve_path(workspace, cwd)
+
+        directory = command_directory()
         arguments = list(command)
         if arguments[0].lower() in {"python", "python3", "python.exe", "python3.exe"}:
             arguments[0] = child_python()
         if approve_command is not None:
             approve_command("执行命令", directory, command=arguments)
+            if command_directory() != directory:
+                raise ValueError("命令启动目录已变化，请重新申请执行。")
         environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
         invocation = arguments
         if os.name == "nt":

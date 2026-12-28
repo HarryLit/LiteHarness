@@ -10,10 +10,11 @@ import type {
   ModelCatalog,
   ContextUsage,
   Project,
+  PermissionMode,
 } from "./api";
 
 export type Draft = { text: string; files: File[] };
-export type PermissionMode = "workspace" | "full_access";
+export type { PermissionMode } from "./api";
 export const MAX_IMAGES = 10;
 type Running = { id: string | null; stopping: boolean };
 export type HistoryIndexItem = { id: string; preview: string; image_count: number; reply_preview?: string; created_at?: string | null };
@@ -116,6 +117,7 @@ export function useChat() {
   const [fullAccessAllowed, setFullAccessAllowed] = useState(false);
   const [writeApprovalsAllowed, setWriteApprovalsAllowed] = useState(false);
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
+  const [changingPermission, setChangingPermission] = useState(false);
 
   function patchDraft(key: string, patch: Partial<Draft>) {
     const next = {
@@ -377,6 +379,10 @@ export function useChat() {
   }
 
   function receive(event: RunEvent, id: string, optimisticId?: string) {
+    if (event.permission_mode) {
+      const mode = event.permission_mode;
+      setPermissionModes((previous) => ({ ...previous, [id]: mode }));
+    }
     if (event.type === "message" && selectedRef.current === id) void refreshContext().catch(() => undefined);
     if (event.type === "snapshot" && event.messages) {
       const incoming = event.messages;
@@ -610,6 +616,26 @@ export function useChat() {
     }
   }
 
+  async function revise(threadId: string, messageId: string, text: string) {
+    const choice = validChoice(threadId);
+    const permissionMode = fullAccessAllowed ? permissionModes[threadId] ?? "workspace" : "workspace";
+    const form = new FormData();
+    form.set("thread_id", threadId);
+    form.set("revise_message_id", messageId);
+    form.set("message", text);
+    form.set("permission_mode", permissionMode);
+    if (choice) {
+      form.set("model_provider", choice.provider);
+      form.set("model_name", choice.model);
+      form.set("model_thinking", choice.thinking);
+    }
+    const { thread_id: revisionId } = await api<{ thread_id: string }>("/api/chat", { method: "POST", body: form });
+    if (choice) saveChoice(revisionId, choice);
+    setPermissionModes((previous) => ({ ...previous, [revisionId]: permissionMode }));
+    await refreshThreads().catch(() => undefined);
+    if (selectedRef.current === threadId) await selectThread(revisionId);
+  }
+
   async function stop() {
     const id = selectedRef.current;
     if (!id) return;
@@ -734,6 +760,25 @@ export function useChat() {
     setThreads((items) => items.map((item) => item.id === result.id ? { ...item, pinned: result.pinned } : item));
   }
   const activeProjectId = current?.project_id ?? (projectFilter === "all" ? "default" : projectFilter);
+  const approvalRunId = running?.id ?? current?.active_run_id;
+  const permissionChangeDisabled = changingPermission || (busy && !approvalRunId);
+
+  async function setPermissionMode(mode: PermissionMode) {
+    if (permissionChangeDisabled) return;
+    const key = selectedRef.current ?? newDraftKey();
+    if (approvalRunId) {
+      setChangingPermission(true);
+      try {
+        await api(`/api/runs/${encodeURIComponent(approvalRunId)}/permission`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ permission_mode: mode }),
+        });
+      } finally {
+        setChangingPermission(false);
+      }
+    }
+    setPermissionModes((previous) => ({ ...previous, [key]: mode }));
+  }
   return {
     projects, projectFilter, selectProject, saveProject, chooseConversationProject,
     workspaceFolders: current?.workspace_folders ?? projects.find((p) => p.id === activeProjectId)?.effective_folders ?? defaultFolders,
@@ -742,7 +787,7 @@ export function useChat() {
     threads,
     selected,
     current,
-    approvalRunId: running?.id ?? current?.active_run_id,
+    approvalRunId,
     model: validChoice(selected ?? newDraftKey())?.model ?? model,
     catalog,
     selection: validChoice(selected ?? newDraftKey()),
@@ -753,10 +798,8 @@ export function useChat() {
     fullAccessAllowed,
     writeApprovalsAllowed,
     permissionMode: fullAccessAllowed ? permissionModes[selected ?? newDraftKey()] ?? "workspace" : "workspace",
-    setPermissionMode: (mode: PermissionMode) => {
-      const key = selectedRef.current ?? newDraftKey();
-      setPermissionModes((previous) => ({ ...previous, [key]: mode }));
-    },
+    setPermissionMode,
+    permissionChangeDisabled,
     error,
     setError,
     unread,
@@ -776,12 +819,13 @@ export function useChat() {
         files: [...(draftsRef.current[key]?.files ?? []), ...files].slice(0, MAX_IMAGES),
       });
     },
-    busy: preparing || Boolean(running) || isActive(current),
+    busy,
     stopping: running?.stopping || current?.status === "stopping",
     canStop: Boolean(running?.id || current?.active_run_id),
     selectThread,
     newThread: () => selectThread(null),
     send,
+    revise,
     stop,
     rename,
     deleteThread,

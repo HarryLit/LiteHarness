@@ -32,7 +32,7 @@ from liteharness.projects import DEFAULT_PROJECT_ID
 from liteharness.context import externalize_tools, hide_previous_searches, inject_core_memory, inject_project, summarize_messages, usage_report, request_usage
 from liteharness.context_limits import context_steps, output_steps
 from liteharness.api_logger import LLMApiLogger
-from liteharness.config import ConfigError, load_api_log_sse, load_model_max_concurrent_requests
+from liteharness.config import DEFAULT_AGENT_MAX_STEPS, ConfigError, load_api_log_sse, load_model_max_concurrent_requests
 from liteharness.graph import RunCancelled, create_agent_graph
 from liteharness.messages import thinking_text
 from liteharness.model_calls import ModelCallRunner
@@ -109,13 +109,21 @@ class Run:
     def approval_enabled(self) -> bool:
         return self.local_client or self.remote_operator
 
-    def approve(self, operation, target, *, command=None):
+    def root_run(self):
         root = self
         while root.parent is not None:
             root = root.parent
+        return root
+
+    def current_full_access(self):
+        return self.root_run().full_access
+
+    def approve(self, operation, target, *, command=None):
+        root = self.root_run()
         if not root.approval_enabled:
             raise ValueError("此操作需要本机授权或远程操作员登录。")
-        root.approvals.ask(operation, target, child=self is not root, stopped=self.stopped, command=command)
+        root.approvals.ask(operation, target, child=self is not root, stopped=self.stopped,
+                           command=command, full_access=self.current_full_access)
 
     def stopped(self):
         return self.stop.is_set() or self.timed_out() or (self.parent is not None and self.parent.stopped())
@@ -195,9 +203,10 @@ class AgentRuntime:
         self.lock = threading.Lock()
         self.maintenance: set[str] = set()
         self.previews: dict[str, dict] = {}
+        self.approval_grants: dict[tuple[str, bool], set] = {}
 
     def config(self, thread_id: str) -> dict:
-        return {"configurable": {"thread_id": thread_id}, "recursion_limit": 40}
+        return {"configurable": {"thread_id": thread_id}, "recursion_limit": DEFAULT_AGENT_MAX_STEPS}
 
     def delete_thread(self, thread_id: str) -> str:
         with self.lock:
@@ -217,6 +226,8 @@ class AgentRuntime:
             with self.lock:
                 for target in targets:
                     self.previews.pop(target, None)
+                    self.approval_grants.pop((target, True), None)
+                    self.approval_grants.pop((target, False), None)
             return "deleted"
         finally:
             with self.lock:
@@ -286,7 +297,7 @@ class AgentRuntime:
     def scoped_tools(self, folders, *, client_ip=None, local_client=False, approve=None, full_access=False):
         workspace = Path(folders[0])
         local = [*create_file_tools(workspace, folders, approve_write=approve, full_access=full_access),
-                 create_command_tool(workspace, None if full_access else folders, approve_command=approve)]
+                 create_command_tool(workspace, folders, approve_command=approve, full_access=full_access)]
         replacements = {tool.name: tool for tool in local}
         location = create_location_tool(client_ip, allow_egress_lookup=local_client)
         replacements[location.name] = location
@@ -402,6 +413,68 @@ class AgentRuntime:
             return self.model
         return create_model_from_settings(settings, http_client=self.client)
 
+    def start_revision(self, thread_id: str, message_id: str, text: str, *, choice: ModelChoice, **run_options) -> Run | None:
+        with self.lock:
+            source = self.store.get(thread_id)
+            if not source:
+                raise LookupError("会话不存在。")
+            if source["active_run_id"] or thread_id in self.maintenance:
+                return None
+            prefix = self.archive.through_user_message(thread_id, message_id)
+            if not prefix:
+                raise LookupError("找不到要修改的提问。")
+            original = prefix.pop()
+            snapshot = self.history_graph.get_state(self.config(thread_id))
+            messages = snapshot.values.get("messages", [])
+            folders = self.thread_folders(thread_id)
+
+        if text == original["content"].strip():
+            raise ValueError("请先修改提问内容。")
+        if not text and not original["images"]:
+            raise ValueError("请输入提问内容。")
+        if self.registry.model_definition(choice).get("vision") is False and any(item["images"] for item in [*prefix, original]):
+            raise ConfigError("该模型不支持图片，请选择支持图片的模型。")
+
+        def user_message(item, content, *, identifier=None):
+            blocks = [{"type": "text", "text": content}] if content else []
+            blocks.extend({"type": "image_url", "image_url": {"url": url}} for url in item["images"])
+            return HumanMessage(id=identifier, content=blocks)
+
+        checkpoint_index = next((i for i, message in enumerate(messages) if message.id == message_id), None)
+        seed = []
+        if checkpoint_index is not None:
+            for message in messages[:checkpoint_index]:
+                if message.response_metadata.get("compact_record"):
+                    # Keep an inherited summary in model context without rendering it as a new event.
+                    metadata = message.response_metadata.copy()
+                    metadata.pop("compact_record")
+                    message = message.model_copy(update={"response_metadata": metadata})
+                seed.append(message)
+        else:
+            # Compaction may have removed this turn from every retained checkpoint.
+            for item in prefix:
+                if item["role"] == "user":
+                    seed.append(user_message(item, item["content"], identifier=item["id"]))
+                elif item["role"] == "assistant" and item["content"] and item["status"] == "complete":
+                    seed.append(AIMessage(id=item["id"], content=item["content"]))
+
+        revision = self.store.create(source["project_id"], use_library=source["use_library"])
+        identifier = revision["id"]
+        try:
+            self.store.freeze_folders(identifier, folders)
+            if seed:
+                self.history_graph.update_state(self.config(identifier), {"messages": seed}, as_node="model")
+            self.archive.append(identifier, prefix)
+            self.archive.mark_migrated(identifier)
+            run = self.start(identifier, user_message(original, text), choice=choice, **run_options)
+            if run is not None:
+                return run
+        except Exception:
+            self.delete_thread(identifier)
+            raise
+        self.delete_thread(identifier)
+        return None
+
     def start(self, thread_id: str, message: HumanMessage, *, choice: ModelChoice | None = None,
               started_at: str | None = None, started_monotonic: float | None = None,
               client_ip: str | None = None, local_client: bool = False, parent: Run | None = None,
@@ -410,7 +483,7 @@ class AgentRuntime:
         run = Run(thread_id, parent.model if parent else self.selected_model(selected), selected,
                   client_ip=client_ip, local_client=local_client, parent=parent,
                   remote_operator=parent.remote_operator if parent else remote_operator,
-                  full_access=parent.full_access if parent else (local_client or remote_operator) and full_access)
+                  full_access=parent is None and (local_client or remote_operator) and full_access)
         if parent:
             run.budget = parent.budget
             run.root_run_id = parent.root_run_id or parent.id
@@ -430,8 +503,9 @@ class AgentRuntime:
                 return None
             run.project_id = self.store.run(run.id)["project_id"]
             self.previews.pop(thread_id, None)
-        run.worker = threading.Thread(target=self.execute, args=(run, message), daemon=True)
-        with self.lock:
+            if parent is None and run.approval_enabled:
+                run.approvals = WriteApprovals(self.approval_grants.setdefault((thread_id, local_client), set()))
+            run.worker = threading.Thread(target=self.execute, args=(run, message), daemon=True)
             self.runs[run.id] = run
         try:
             run.worker.start()
@@ -496,7 +570,7 @@ class AgentRuntime:
         def prepare(messages):
             messages = hide_previous_searches(messages, {"search_library", "search_memory"})
             values = self.prepare_context(messages, run.project_id, run.folders, core,
-                                          external_write=run.approval_enabled, full_access=run.full_access)
+                                          external_write=run.approval_enabled, full_access=run.current_full_access())
             return interactive.prepare(self.attachments.resolve(values))
 
         def publish_plan(steps):
@@ -534,6 +608,7 @@ class AgentRuntime:
         graph = None
         interactive = None
         run.emit("start", run_id=run.id, thread_id=run.thread_id, project_id=run.project_id,
+                 permission_mode="full_access" if run.current_full_access() else "workspace",
                  run=self.store.run(run.id), message=serialize_message(message),
                  selection={"provider": run.choice.provider, "model": run.choice.model, "thinking": run.choice.thinking})
         try:
@@ -544,7 +619,7 @@ class AgentRuntime:
             interactive = InteractiveTools(self.root / ".env", run.stopped, local=run.local_client,
                 vision=self.registry.model_definition(run.choice).get("vision") is not False)
             tools = [*self.scoped_tools(run.folders, client_ip=run.client_ip, local_client=run.local_client,
-                                        approve=None if run.full_access else run.approve, full_access=run.full_access),
+                                        approve=run.approve, full_access=run.current_full_access),
                 *interactive.tools(), *self.mcp.tools(run.stopped), plan.tool(),
                 *create_memory_tools(self.memory, run.authorization_text, project_id=run.project_id,
                 thread_id=run.thread_id, run_id=run.id, message_id=message.id)]

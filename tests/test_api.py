@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.language_models import BaseChatModel
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
@@ -27,6 +27,47 @@ def events(response):
 
 
 class APITests(unittest.TestCase):
+    def test_revising_history_starts_a_branch_with_only_the_earlier_turns(self):
+        for compacted in (False, True):
+            with self.subTest(compacted=compacted), TemporaryDirectory() as directory, scripted_model([
+                [{"content": reply}] for reply in ("第一轮回复", "原始回复", "后续回复", "新回复")
+            ]) as (model, requests), TestClient(create_app(Path(directory), model=model)) as client:
+                identifier = client.post("/api/threads").json()["id"]
+                questions = ("第一轮提问", "待修改的提问", "之后的提问")
+                image = io.BytesIO()
+                Image.new("RGB", (2, 2), "red").save(image, format="PNG")
+                for question in questions:
+                    attachment = {"image": ("red.png", image.getvalue(), "image/png")} if question == questions[1] else None
+                    events(client.post("/api/chat", data={"thread_id": identifier, "message": question}, files=attachment))
+                runtime = client.app.state.runtime
+                if compacted:
+                    snapshot = runtime.history_graph.get_state(runtime.config(identifier))
+                    runtime.commit_summary(identifier, snapshot, {
+                        "token": "test", "summary": SystemMessage(id="context-summary", content="提到了待修改的提问"),
+                        "tail": snapshot.values["messages"][-2:],
+                    })
+                source = client.get(f"/api/threads/{identifier}/messages").json()["messages"]
+                target = next(item for item in source if item["content"] == questions[1])
+                response = client.post("/api/chat", data={
+                    "thread_id": identifier, "revise_message_id": target["id"], "message": "改过的提问",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                branch = response.json()["thread_id"]
+                self.assertNotEqual(branch, identifier)
+                deadline = time.monotonic() + 5
+                while runtime.store.get(branch)["active_run_id"] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                result = client.get(f"/api/threads/{branch}/messages").json()["messages"]
+                self.assertEqual([item["content"] for item in result], [questions[0], "第一轮回复", "改过的提问", "新回复"])
+                self.assertTrue(target["images"])
+                self.assertEqual(result[2]["images"], target["images"])
+                sent = json.dumps(requests[-1]["messages"], ensure_ascii=False)
+                self.assertIn(questions[0], sent)
+                self.assertIn("data:image/png;base64,", sent)
+                self.assertNotIn(questions[1], sent)
+                self.assertNotIn(questions[2], sent)
+                self.assertEqual(client.get(f"/api/threads/{identifier}/messages").json()["messages"], source)
+
     def test_current_location_uses_this_requests_client_address(self):
         cases = (
             ("127.0.0.1", "https://get.geojs.io/v1/ip/geo.json", "network_egress_ip"),

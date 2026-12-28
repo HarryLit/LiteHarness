@@ -1594,7 +1594,8 @@ summary::-webkit-details-marker {
   margin-bottom: 9px;
   color: #7a7f88;
 }
-.rename-form input {
+.rename-form input,
+.rename-form textarea {
   width: 100%;
   padding: 12px;
   border: 1px solid #d5d8dd;
@@ -1603,7 +1604,12 @@ summary::-webkit-details-marker {
   color: #51555c;
   background: #fafbfc;
 }
-.rename-form input:focus {
+.rename-form textarea {
+  resize: vertical;
+  font: inherit;
+}
+.rename-form input:focus,
+.rename-form textarea:focus {
   border-color: #828893;
 }
 .field-hint {
@@ -1623,6 +1629,7 @@ summary::-webkit-details-marker {
   gap: 9px;
   margin-top: 22px;
 }
+.write-approval-modal .modal-actions { flex-wrap: wrap; }
 .primary-button,
 .secondary-button {
   color: #4d5055;

@@ -5,6 +5,9 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 
+DEFAULT_AGENT_MAX_STEPS = 200
+
+
 class ConfigError(ValueError):
     """模型配置不完整或无效。"""
 
