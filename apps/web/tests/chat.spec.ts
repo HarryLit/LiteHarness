@@ -259,7 +259,7 @@ test("子 Agent 写入外部文件前在主会话等待授权", async ({ page })
   await expect(page.getByText("文件已写入", { exact: true })).toBeVisible();
 });
 
-test("同类授权延续到下一轮，覆盖文件仍需审批并可切换权限", async ({ page }) => {
+test("同类授权延续到下一轮，覆盖文件仍需审批", async ({ page }) => {
   await page.goto("/");
   const input = page.getByRole("textbox", { name: "消息", exact: true });
   const dialog = page.getByRole("dialog", { name: "操作授权" });
@@ -271,17 +271,102 @@ test("同类授权延续到下一轮，覆盖文件仍需审批并可切换权�
   }
   await send("新建授权文件 A");
   await expect(dialog).toContainText("申请创建文件");
-  await dialog.getByRole("button", { name: "本对话允许同类请求" }).click();
+  await dialog.getByRole("button", { name: "始终允许" }).click();
   await expect(replies).toHaveCount(1);
   await send("新建授权文件 B");
   await expect(replies).toHaveCount(2);
   await expect(dialog).toHaveCount(0);
   await send("新建授权文件 B");
   await expect(dialog).toContainText("申请覆盖文件");
-  await dialog.getByRole("button", { name: "切换为完全权限" }).click();
+  await expect(dialog.getByRole("button", { name: "切换为完全权限" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "允许本次" }).click();
   await expect(replies).toHaveCount(3);
-  await expect(page.locator(".composer-permission")).toContainText("完全权限");
+  await expect(page.locator(".composer-permission")).toContainText("工作空间");
 });
+
+test("直接执行同一个 Python 程序时，参数变化仍复用授权", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/#/chat/new");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const dialog = page.getByRole("dialog", { name: "操作授权" });
+  const replies = page.getByText("命令执行成功", { exact: true });
+  async function send(command: string) {
+    await expect(page.getByRole("button", { name: "停止任务" })).toHaveCount(0);
+    await input.fill(command);
+    await input.press("Enter");
+  }
+  await send("验证命令审批 A");
+  await expect(dialog).toContainText("申请执行命令");
+  await expect(dialog).toContainText("approval-A");
+  const approval = page.waitForResponse((response) =>
+    response.request().method() === "POST" && response.url().includes("/write-approvals/"),
+  );
+  await dialog.getByRole("button", { name: "始终允许" }).click();
+  expect((await approval).status()).toBe(200);
+  await expect(replies).toHaveCount(1, { timeout: 15_000 });
+  await send("验证命令审批 A");
+  await expect(replies).toHaveCount(2, { timeout: 15_000 });
+  await expect(dialog).toHaveCount(0);
+  await send("验证命令审批 B");
+  await expect(replies).toHaveCount(3, { timeout: 15_000 });
+  await expect(dialog).toHaveCount(0);
+});
+
+for (const shell of ["direct", "cmd", "bash"]) {
+  test(`${shell} 命令前缀审批只在当前对话复用`, async ({ page }) => {
+    test.skip(shell === "cmd" && process.platform !== "win32", "CMD requires Windows");
+    test.setTimeout(90_000);
+    await page.goto("/#/chat/new");
+    const input = page.getByRole("textbox", { name: "消息", exact: true });
+    const dialog = page.getByRole("dialog", { name: "操作授权" });
+    const replies = page.getByText("前缀测试执行成功", { exact: true });
+    async function send(scenario: string) {
+      await expect(page.getByRole("button", { name: "停止任务" })).toHaveCount(0);
+      await input.fill(`验证前缀审批 ${shell} ${scenario}`);
+      await input.press("Enter");
+    }
+    const always = dialog.getByRole("button", { name: "始终允许" });
+    const rules = dialog.getByRole("listitem");
+    await send("short");
+    await expect(rules).toHaveText(["git（任意参数）"]);
+    await always.click();
+    await expect(replies).toHaveCount(1);
+    await send("branch");
+    await expect(replies).toHaveCount(2);
+    await expect(dialog).toHaveCount(0);
+
+    if (shell !== "direct") {
+      await send("compound");
+      await expect(rules).toHaveText(["git（任意参数）", "echo（任意参数）"]);
+      await dialog.getByRole("button", { name: "允许本次" }).click();
+      await expect(replies).toHaveCount(3);
+      await send("compound");
+      await expect(rules).toHaveCount(2);
+      await always.click();
+      await expect(replies).toHaveCount(4);
+      await send("reordered");
+      await expect(replies).toHaveCount(5);
+      await expect(dialog).toHaveCount(0);
+
+      await send("opaque");
+      await expect(rules).toHaveText(["完整命令与参数"]);
+      await always.click();
+      await expect(replies).toHaveCount(6);
+      await send("opaque");
+      await expect(replies).toHaveCount(7);
+      await send("opaque-change");
+      await expect(rules).toHaveText(["完整命令与参数"]);
+      await dialog.getByRole("button", { name: "拒绝", exact: true }).click();
+      await expect(page.getByText("命令未获授权", { exact: true })).toBeVisible();
+    }
+
+    await page.getByRole("button", { name: "新建对话" }).click();
+    await send("branch");
+    await expect(rules).toHaveText(["git（任意参数）"]);
+    await dialog.getByRole("button", { name: "拒绝", exact: true }).click();
+    await expect(page.getByText("命令未获授权", { exact: true })).toBeVisible();
+  });
+}
 
 test("刷新后接回同一轮长回复，关闭页面后仍可完成", async ({ page, request }) => {
   let submissions = 0;

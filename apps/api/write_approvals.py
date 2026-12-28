@@ -6,6 +6,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apps.api.command_approval import command_rules
+
 
 @dataclass
 class PendingApproval:
@@ -16,15 +18,20 @@ class PendingApproval:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     ready: threading.Event = field(default_factory=threading.Event)
     decision: str | None = None
+    rules: dict = field(init=False)
+
+    def __post_init__(self):
+        self.rules = command_rules(self.command) if self.command is not None else {}
 
     def public(self):
         return {"id": self.id, "operation": self.operation, "target": str(self.target),
-                "child": self.child, "command": self.command}
+                "child": self.child, "command": self.command,
+                "command_rules": list(self.rules.values())}
 
-    def grant_key(self):
+    def grant_keys(self):
         if self.command is not None:
-            return self.operation, self.target, tuple(self.command)
-        return self.operation, self.target.parent, None
+            return {(self.operation, self.target, rule) for rule in self.rules}
+        return {(self.operation, self.target.parent, None)}
 
 
 class WriteApprovals:
@@ -38,7 +45,7 @@ class WriteApprovals:
             raise ValueError("任务已停止。")
         entry = PendingApproval(operation, target, child, command)
         with self.lock:
-            if full_access() or entry.grant_key() in self.grants:
+            if full_access() or entry.grant_keys().issubset(self.grants):
                 return
             self.pending[entry.id] = entry
         deadline = time.monotonic() + 120
@@ -49,6 +56,9 @@ class WriteApprovals:
                 with self.lock:
                     if entry.decision is None and full_access():
                         entry.decision = "once"
+                        return
+                    if entry.decision is None and entry.grant_keys().issubset(self.grants):
+                        entry.decision = "conversation"
                         return
             if stopped() or entry.decision == "deny":
                 raise ValueError("操作未获授权。")
@@ -66,9 +76,9 @@ class WriteApprovals:
             if entry is None or entry.decision is not None:
                 return False
             if decision == "conversation":
-                key = entry.grant_key()
-                self.grants.add(key)
-                matching = [item for item in self.pending.values() if item.decision is None and item.grant_key() == key]
+                self.grants.update(entry.grant_keys())
+                matching = [item for item in self.pending.values()
+                            if item.decision is None and item.grant_keys().issubset(self.grants)]
             else:
                 matching = [entry]
             for item in matching:
