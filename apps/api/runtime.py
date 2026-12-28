@@ -402,6 +402,68 @@ class AgentRuntime:
             return self.model
         return create_model_from_settings(settings, http_client=self.client)
 
+    def start_revision(self, thread_id: str, message_id: str, text: str, *, choice: ModelChoice, **run_options) -> Run | None:
+        with self.lock:
+            source = self.store.get(thread_id)
+            if not source:
+                raise LookupError("会话不存在。")
+            if source["active_run_id"] or thread_id in self.maintenance:
+                return None
+            prefix = self.archive.through_user_message(thread_id, message_id)
+            if not prefix:
+                raise LookupError("找不到要修改的提问。")
+            original = prefix.pop()
+            snapshot = self.history_graph.get_state(self.config(thread_id))
+            messages = snapshot.values.get("messages", [])
+            folders = self.thread_folders(thread_id)
+
+        if text == original["content"].strip():
+            raise ValueError("请先修改提问内容。")
+        if not text and not original["images"]:
+            raise ValueError("请输入提问内容。")
+        if self.registry.model_definition(choice).get("vision") is False and any(item["images"] for item in [*prefix, original]):
+            raise ConfigError("该模型不支持图片，请选择支持图片的模型。")
+
+        def user_message(item, content, *, identifier=None):
+            blocks = [{"type": "text", "text": content}] if content else []
+            blocks.extend({"type": "image_url", "image_url": {"url": url}} for url in item["images"])
+            return HumanMessage(id=identifier, content=blocks)
+
+        checkpoint_index = next((i for i, message in enumerate(messages) if message.id == message_id), None)
+        seed = []
+        if checkpoint_index is not None:
+            for message in messages[:checkpoint_index]:
+                if message.response_metadata.get("compact_record"):
+                    # Keep an inherited summary in model context without rendering it as a new event.
+                    metadata = message.response_metadata.copy()
+                    metadata.pop("compact_record")
+                    message = message.model_copy(update={"response_metadata": metadata})
+                seed.append(message)
+        else:
+            # Compaction may have removed this turn from every retained checkpoint.
+            for item in prefix:
+                if item["role"] == "user":
+                    seed.append(user_message(item, item["content"], identifier=item["id"]))
+                elif item["role"] == "assistant" and item["content"] and item["status"] == "complete":
+                    seed.append(AIMessage(id=item["id"], content=item["content"]))
+
+        revision = self.store.create(source["project_id"], use_library=source["use_library"])
+        identifier = revision["id"]
+        try:
+            self.store.freeze_folders(identifier, folders)
+            if seed:
+                self.history_graph.update_state(self.config(identifier), {"messages": seed}, as_node="model")
+            self.archive.append(identifier, prefix)
+            self.archive.mark_migrated(identifier)
+            run = self.start(identifier, user_message(original, text), choice=choice, **run_options)
+            if run is not None:
+                return run
+        except Exception:
+            self.delete_thread(identifier)
+            raise
+        self.delete_thread(identifier)
+        return None
+
     def start(self, thread_id: str, message: HumanMessage, *, choice: ModelChoice | None = None,
               started_at: str | None = None, started_monotonic: float | None = None,
               client_ip: str | None = None, local_client: bool = False, parent: Run | None = None,

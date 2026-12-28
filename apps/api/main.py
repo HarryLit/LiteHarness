@@ -469,6 +469,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
         request: Request,
         thread_id: str = Form(...),
         message: str = Form(""),
+        revise_message_id: str | None = Form(None),
         image: UploadFile | None = File(None),
         images: list[UploadFile] | None = File(None),
         model_provider: str | None = Form(None),
@@ -486,6 +487,8 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
         if runtime.store.get(thread_id) is None:
             raise HTTPException(404, "会话不存在。")
         uploaded_images = ([image] if image is not None else []) + (images or [])
+        if revise_message_id is not None and uploaded_images:
+            raise HTTPException(422, "修改提问时会保留原有图片。")
         if len(uploaded_images) > 10:
             raise HTTPException(422, "每条消息最多添加 10 张图片。")
         content = []
@@ -506,7 +509,7 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
             except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
                 raise HTTPException(422, "请上传有效的 PNG、JPEG、WebP 或 GIF 图片。")
             validated.append((data, image_format))
-        if not content and not validated:
+        if not content and not validated and revise_message_id is None:
             raise HTTPException(422, "请输入文字或选择图片。")
         default = runtime.registry.default
         choice = ModelChoice(
@@ -514,7 +517,15 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
             default.model if model_name is None else model_name,
             default.thinking if model_thinking is None else model_thinking,
         )
+        run_options = dict(choice=choice, started_at=received_at, started_monotonic=received_monotonic,
+                           client_ip=request.client.host if request.client else None, local_client=local_client,
+                           remote_operator=can_approve_remotely(request), full_access=permission_mode == "full_access")
         try:
+            if revise_message_id is not None:
+                run = await asyncio.to_thread(runtime.start_revision, thread_id, revise_message_id, message.strip(), **run_options)
+                if run is None:
+                    raise HTTPException(409, "该会话有任务正在执行，请先等待或停止任务。")
+                return {"thread_id": run.thread_id}
             definition = runtime.registry.model_definition(choice)
             if definition.get("vision") is False:
                 previous = runtime.history(thread_id)
@@ -523,10 +534,9 @@ def create_app(root: Path | None = None, *, model: BaseChatModel | None = None, 
             for data, image_format in validated:
                 url = await asyncio.to_thread(runtime.attachments.save, data, image_format)
                 content.append({"type": "image_url", "image_url": {"url": url}})
-            run = runtime.start(thread_id, HumanMessage(content=content), choice=choice, started_at=received_at,
-                                started_monotonic=received_monotonic, client_ip=request.client.host if request.client else None,
-                                local_client=local_client, remote_operator=can_approve_remotely(request),
-                                full_access=permission_mode == "full_access")
+            run = runtime.start(thread_id, HumanMessage(content=content), **run_options)
+        except LookupError as error:
+            raise HTTPException(404, str(error))
         except (ConfigError, ValueError) as error:
             raise HTTPException(422, str(error))
         if run is None:

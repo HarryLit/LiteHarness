@@ -61,6 +61,8 @@ For an isolated test instance, set `LITEHARNESS_REMOTE_APPROVAL_TEST_MODE=1` and
 
 While the backend is running, tasks continue after the page is refreshed or closed. Return to the conversation to resume viewing the output, or select **Stop task** to cancel the current run. See the [Web task and streaming reconnection design](docs/Web任务与流式重连方案.md) (Chinese).
 
+In Web or Desktop, use **Edit question** next to a previous prompt to send the revision in a new conversation with the preceding messages and the prompt's original images. The original conversation remains available in the sidebar.
+
 To start the CLI instead:
 
 ```powershell

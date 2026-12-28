@@ -100,6 +100,15 @@ class HistoryStore:
             rows = self.connection.execute("SELECT payload FROM history WHERE thread_id=? ORDER BY seq", (thread_id,)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
+    def through_user_message(self, thread_id, message_id):
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT payload FROM history WHERE thread_id=? AND seq<=(SELECT seq FROM history "
+                "WHERE thread_id=? AND message_id=? AND json_extract(payload,'$.role')='user') ORDER BY seq",
+                (thread_id, thread_id, message_id),
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
     def search_threads(self, query: str):
         """每个会话只取最近一条命中的用户/助手消息，不加载整段历史。"""
         with self.lock:

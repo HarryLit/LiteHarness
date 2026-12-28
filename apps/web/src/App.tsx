@@ -105,6 +105,9 @@ export default function App() {
   }, [chat.selected, chat.activeProjectId, chat.selection?.provider, chat.selection?.model, chat.selection?.thinking]);
   useEffect(() => () => { commandRequest.current?.abort(); commandRequest.current = null; }, [commandScope]);
   const [renameTarget, setRenameTarget] = useState<Thread | null>(null);
+  const [revision, setRevision] = useState<{ threadId: string; message: Message; text: string } | null>(null);
+  const [revising, setRevising] = useState(false);
+  const [revisionError, setRevisionError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Thread | null>(null);
   const [deletingThread, setDeletingThread] = useState(false);
   const [title, setTitle] = useState("");
@@ -437,9 +440,9 @@ export default function App() {
   }
     return (
                 <div className="messages">
-                  {turns.map((turn, index) => {
-                    if (turn.compact) return <CompactRecord key={turn.compact.id} message={turn.compact} />;
-                    const replies = turn.replies.filter(
+                  {turns.map(({ user, compact, replies: turnReplies }, index) => {
+                    if (compact) return <CompactRecord key={compact.id} message={compact} />;
+                    const replies = turnReplies.filter(
                       (message) =>
                         message.role === "tool" ||
                         message.content ||
@@ -447,19 +450,23 @@ export default function App() {
                         message.images.length,
                     );
                     const sources = librarySources(replies);
-                    const runStatus = turn.user?.run?.status;
+                    const runStatus = user?.run?.status;
                     const active = runStatus === "running" || runStatus === "stopping";
                     return (
                       <div
                         className="conversation-turn"
-                        key={turn.user?.id ?? `initial-${index}`}
-                        data-user-message-id={turn.user?.id}
+                        key={user?.id ?? `initial-${index}`}
+                        data-user-message-id={user?.id}
                       >
-                        {turn.user && (
+                        {user && (
                           <MessageView
-                            message={turn.user}
+                            message={user}
                             onImage={setImage}
                             onNotice={setNotice}
+                            onEdit={chat.selected && chat.connected && !chat.busy && !compactingThread ? () => {
+                              setRevisionError("");
+                              setRevision({ threadId: chat.selected!, message: user, text: user.content });
+                            } : undefined}
                           />
                         )}
                         {(replies.length > 0 || active) && (
@@ -470,13 +477,13 @@ export default function App() {
                             <ReplyMessages
                               messages={replies}
                               active={active}
-                              run={turn.user?.run}
+                              run={user?.run}
                               onImage={setImage}
                               onNotice={setNotice}
                               sources={sources}
                               onSource={setLibrarySource}
                             />
-                            <ReplyElapsed run={turn.user?.run} />
+                            <ReplyElapsed run={user?.run} />
                           </section>
                         )}
                       </div>
@@ -501,7 +508,7 @@ export default function App() {
                   )}
                 </div>
     );
-  }, [chat.messages, chat.busy, chat.selected, compactingThread, working]);
+  }, [chat.messages, chat.busy, chat.connected, chat.selected, compactingThread, working]);
   return (
     <div className="page-scroll" ref={scroll.viewport}>
     <div
@@ -820,6 +827,34 @@ export default function App() {
             }
           }}>{deletingThread ? "删除中…" : "确认删除"}</button>
         </div>
+      </Modal>}
+      {revision && revision.threadId === chat.selected && <Modal title="修改提问" onClose={() => { if (!revising) setRevision(null); }}>
+        <form className="rename-form" onSubmit={async (event) => {
+          event.preventDefault();
+          setRevising(true);
+          setRevisionError("");
+          try {
+            await chat.revise(revision.threadId, revision.message.id, revision.text);
+            setRevision(null);
+          } catch (failure) {
+            setRevisionError(failure instanceof Error ? failure.message : "修改失败，请重试。");
+          } finally {
+            setRevising(false);
+          }
+        }}>
+          <label htmlFor="revised-question">提问内容</label>
+          <textarea id="revised-question" data-autofocus rows={5} value={revision.text} disabled={revising}
+            onChange={(event) => setRevision({ ...revision, text: event.target.value })} />
+          <p>修改后会从这里创建新对话，原对话会保留。{revision.message.images.length > 0 && "原有图片也会保留。"}</p>
+          {revisionError && <p role="alert">{revisionError}</p>}
+          <div className="modal-actions">
+            <button type="button" className="secondary-button" disabled={revising} onClick={() => setRevision(null)}>取消</button>
+            <button type="submit" className="primary-button" disabled={revising || chat.busy ||
+              revision.text.trim() === revision.message.content.trim() || (!revision.text.trim() && !revision.message.images.length)}>
+              {revising ? "发送中…" : "修改并发送"}
+            </button>
+          </div>
+        </form>
       </Modal>}
       {renameTarget && (
         <Modal

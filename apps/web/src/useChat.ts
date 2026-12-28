@@ -610,6 +610,26 @@ export function useChat() {
     }
   }
 
+  async function revise(threadId: string, messageId: string, text: string) {
+    const choice = validChoice(threadId);
+    const permissionMode = fullAccessAllowed ? permissionModes[threadId] ?? "workspace" : "workspace";
+    const form = new FormData();
+    form.set("thread_id", threadId);
+    form.set("revise_message_id", messageId);
+    form.set("message", text);
+    form.set("permission_mode", permissionMode);
+    if (choice) {
+      form.set("model_provider", choice.provider);
+      form.set("model_name", choice.model);
+      form.set("model_thinking", choice.thinking);
+    }
+    const { thread_id: revisionId } = await api<{ thread_id: string }>("/api/chat", { method: "POST", body: form });
+    if (choice) saveChoice(revisionId, choice);
+    setPermissionModes((previous) => ({ ...previous, [revisionId]: permissionMode }));
+    await refreshThreads().catch(() => undefined);
+    if (selectedRef.current === threadId) await selectThread(revisionId);
+  }
+
   async function stop() {
     const id = selectedRef.current;
     if (!id) return;
@@ -782,6 +802,7 @@ export function useChat() {
     selectThread,
     newThread: () => selectThread(null),
     send,
+    revise,
     stop,
     rename,
     deleteThread,
