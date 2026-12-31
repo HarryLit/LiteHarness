@@ -1,4 +1,5 @@
 import json
+import socket
 import threading
 import time
 import unittest
@@ -8,7 +9,11 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 import psutil
+import uvicorn
 from langchain_core.tools import ToolException
+from mcp.server import MCPServer
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 
 from liteharness.mcp_client import MCPRegistry, tool_name
 
@@ -23,6 +28,46 @@ def configuration(root):
 
 
 class MCPTests(unittest.TestCase):
+    def test_streamable_http_discovers_and_calls_with_environment_header(self):
+        server = MCPServer("http-test")
+
+        @server.tool()
+        def echo(value: str) -> str:
+            return value
+
+        application = server.streamable_http_app(json_response=True, stateless_http=True)
+
+        async def authenticate(request, call_next):
+            if request.headers.get("authorization") != "Bearer local-test-token":
+                return Response(status_code=401)
+            return await call_next(request)
+
+        application.add_middleware(BaseHTTPMiddleware, dispatch=authenticate)
+        with socket.socket() as listener, TemporaryDirectory() as directory:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            runner = uvicorn.Server(uvicorn.Config(application, log_level="error"))
+            thread = threading.Thread(target=runner.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 10
+                while not runner.started and thread.is_alive() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(runner.started)
+                path = Path(directory) / "mcp.json"
+                path.write_text(json.dumps({"servers": {"remote": {
+                    "transport": "http", "url": f"http://127.0.0.1:{port}/mcp",
+                    "headers": {"Authorization": "Bearer ${MCP_TEST_HEADER}"},
+                }}}), encoding="utf-8")
+                with patch.dict("os.environ", {"MCP_TEST_HEADER": "local-test-token"}):
+                    registry = MCPRegistry(path)
+                    self.assertEqual(registry.catalog()[0]["status"], "ready")
+                    self.assertEqual(registry.tools()[0].invoke({"value": "over HTTP"}), "over HTTP")
+            finally:
+                runner.should_exit = True
+                thread.join(timeout=10)
+
     def test_real_discovery_schema_call_and_error_redaction(self):
         with TemporaryDirectory() as directory:
             registry = MCPRegistry(configuration(Path(directory)))

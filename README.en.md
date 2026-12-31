@@ -73,6 +73,12 @@ To start the CLI instead:
 
 The CLI, Web, and Desktop default to a limit of 200 agent steps per turn. Use `--max-steps` to override the CLI limit.
 
+## Skills and MCP
+
+- In **Skills** settings, import a `SKILL.md` file or an entire Skill folder. LiteHarness reads the file's `name` and `description` and keeps bundled scripts and resources. The assistant can read bundled text resources with `read_skill`. Manual authoring is also available.
+- In **MCP** settings, paste or open the server's JSON configuration. You can use a `mcpServers` or `servers` map, or a single server object. For manual setup, stdio uses a command, arguments, working directory, and environment variables. Streamable HTTP uses a URL and optional request headers. Header values can reference backend environment variables such as `${MCP_API_KEY}`. Restart the backend to load the saved configuration.
+- Importing Skills and managing MCP in Web require local access or an authenticated remote operator over HTTPS. In Desktop, use the app settings.
+
 ## Build a deployment package
 
 From the repository root on Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_release.ps1`. The output is written to `dist/release` and includes the core and API wheels, Web static archive, and dependency lock file.

@@ -40,7 +40,7 @@ class CapabilitySettingsTests(unittest.TestCase):
         with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
             root = Path(directory)
             body = {'command': 'does-not-exist-capability-test', 'args': ['one', 'two'], 'cwd': '.', 'enabled': True, 'timeout_seconds': 10, 'env': {'DEMO': 'value'}, 'env_from': ['DEMO_TOKEN']}
-            with TestClient(create_app(root, model=model)) as client:
+            with TestClient(create_app(root, model=model), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
                 self.assertEqual(client.get('/api/settings/mcp').json()['servers'], {})
                 self.assertEqual(client.put('/api/settings/mcp/demo', json=body).status_code, 200)
                 result = client.get('/api/settings/mcp').json()
@@ -56,3 +56,44 @@ class CapabilitySettingsTests(unittest.TestCase):
                 self.assertEqual(client.get('/api/settings/mcp').status_code, 422)
                 self.assertEqual(client.put('/api/settings/mcp/demo', json=body).status_code, 422)
                 self.assertEqual((root / 'mcp.json').read_text(), '{bad')
+
+    def test_import_skill_bundle_and_keep_metadata_on_edit(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            root = Path(directory)
+            app = create_app(root, model=model)
+            document = b"---\nname: imported-skill\ndescription: Read a guide\nlicense: MIT\n---\nUse the guide."
+            with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+                def upload(paths):
+                    return client.post("/api/settings/skills/import", data={"paths": json.dumps(paths)}, files=[
+                        ("files", ("SKILL.md", document)), ("files", ("guide.md", b"Guide text")),
+                    ])
+                self.assertEqual(upload(["SKILL.md", "../guide.md"]).status_code, 422)
+                self.assertEqual(upload(["SKILL.md", "references/guide.md"]).json()["id"], "imported-skill")
+                self.assertEqual(upload(["SKILL.md", "references/guide.md"]).status_code, 409)
+                folder = root / "skills" / "imported-skill"
+                self.assertEqual((folder / "SKILL.md").read_bytes(), document)
+                item = client.get("/api/settings/skills").json()["items"][0]
+                self.assertEqual(client.put("/api/settings/skills/imported-skill", json={**item, "enabled": False}).status_code, 200)
+                self.assertIn("license: MIT", (folder / "SKILL.md").read_text())
+                client.put("/api/settings/skills/imported-skill", json=item)
+                read_skill = SkillCatalog(root / "skills").tool()
+                self.assertEqual(read_skill.invoke({"skill_id": "imported-skill", "resource": "references/guide.md"}), "Guide text")
+                with self.assertRaises(ValueError):
+                    read_skill.invoke({"skill_id": "imported-skill", "resource": "../guide.md"})
+
+    def test_http_config_can_be_saved_and_requires_a_valid_url(self):
+        with TemporaryDirectory() as directory, scripted_model([]) as (model, _):
+            app = create_app(Path(directory), model=model)
+            endpoint = "/api/settings/mcp/remote"
+            body = {"transport": "http", "url": "https://example.test/mcp",
+                    "headers": {"Authorization": "Bearer ${TEST_TOKEN}"}}
+            with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+                self.assertEqual(client.put(endpoint, json=body).status_code, 200)
+                stored = client.get("/api/settings/mcp").json()
+                self.assertEqual(stored["servers"]["remote"]["headers"], body["headers"])
+                self.assertEqual(stored["statuses"], [])
+                self.assertEqual(client.put(endpoint, json={**body, "url": "file:///tmp/service"}).status_code, 422)
+                self.assertEqual(client.put(endpoint, json={**body, "headers": {"X-Test": "broken\nvalue"}}).status_code, 422)
+            with TestClient(app, base_url="http://liteharness.test", client=("203.0.113.2", 50000)) as client:
+                self.assertEqual(client.get("/api/settings/mcp").status_code, 403)
+                self.assertEqual(client.put(endpoint, json=body).status_code, 403)

@@ -7,9 +7,10 @@ import {
   Trash2,
   LoaderCircle,
 } from "lucide-react";
-import { Tooltip } from "antd";
+import { Checkbox, Input, Segmented, Select, Tooltip } from "antd";
 import { api } from "../api";
 import Modal from "./Modal";
+import { emptyServer, parseMcpImport, stringMap, type Server } from "./mcpSettings";
 
 type Skill = {
   id: string;
@@ -19,25 +20,7 @@ type Skill = {
   enabled?: boolean;
   error?: string;
 };
-type Server = {
-  enabled: boolean;
-  command: string;
-  args: string[];
-  cwd: string;
-  timeout_seconds: number;
-  env: Record<string, string>;
-  env_from: string[];
-};
 type Status = { id: string; status: string; error?: string; tools: string[] };
-const emptyServer: Server = {
-  enabled: true,
-  command: "",
-  args: [],
-  cwd: ".",
-  timeout_seconds: 15,
-  env: {},
-  env_from: [],
-};
 
 export default function CapabilitySettings({
   kind,
@@ -66,6 +49,11 @@ export default function CapabilitySettings({
   const [args, setArgs] = useState("");
   const [env, setEnv] = useState("{}");
   const [envFrom, setEnvFrom] = useState("");
+  const [headers, setHeaders] = useState("{}");
+  const [addMode, setAddMode] = useState<"import" | "manual">("import");
+  const [skillFiles, setSkillFiles] = useState<File[]>([]);
+  const [configText, setConfigText] = useState("");
+  const [configEntries, setConfigEntries] = useState<ReturnType<typeof parseMcpImport>>([]);
   const [formError, setFormError] = useState("");
   async function load() {
     const data = await api<{
@@ -98,6 +86,13 @@ export default function CapabilitySettings({
       setWorking(false);
     }
   }
+  function fillServer(value: Server) {
+    setServer(value);
+    setArgs((value.args ?? []).join("\n"));
+    setEnv(JSON.stringify(value.env ?? {}, null, 2));
+    setEnvFrom((value.env_from ?? []).join("\n"));
+    setHeaders(JSON.stringify(value.headers ?? {}, null, 2));
+  }
   function edit(identifier = "") {
     setEditor(identifier);
     setId(identifier);
@@ -107,16 +102,47 @@ export default function CapabilitySettings({
     setDescription(item?.description ?? "");
     setContent(item?.content ?? "");
     setEnabled(item?.enabled ?? true);
-    const value = servers[identifier] ?? emptyServer;
-    setServer({ ...emptyServer, ...value });
-    setArgs((value.args ?? []).join("\n"));
-    setEnv(JSON.stringify(value.env ?? {}, null, 2));
-    setEnvFrom((value.env_from ?? []).join("\n"));
+    setAddMode("import");
+    setSkillFiles([]);
+    setConfigText("");
+    setConfigEntries([]);
+    fillServer({ ...emptyServer, ...servers[identifier] });
+  }
+  function applyConfig(entry: ReturnType<typeof parseMcpImport>[number]) {
+    setId(entry.id);
+    fillServer(entry.server);
+    setAddMode("manual");
+  }
+  function readConfig() {
+    setFormError("");
+    try {
+      const entries = parseMcpImport(configText);
+      setConfigEntries(entries);
+      if (entries.length === 1) applyConfig(entries[0]);
+    } catch (failure) {
+      setConfigEntries([]);
+      setFormError(failure instanceof SyntaxError ? "请输入有效的 MCP 配置 JSON。" : (failure as Error).message);
+    }
   }
   async function save() {
     setWorking(true);
     setFormError("");
     try {
+      if (skillMode && editor === "" && addMode === "import") {
+        const paths = skillFiles.map(file => file.webkitRelativePath
+          ? file.webkitRelativePath.split("/").slice(1).join("/") : file.name);
+        if (!paths.includes("SKILL.md")) throw new Error("请选择 SKILL.md，或选择包含它的 Skill 根目录。");
+        if (skillFiles.length > 100 || skillFiles.reduce((size, file) => size + file.size, 0) > 8 * 1024 * 1024)
+          throw new Error("最多可导入 100 个文件，总大小不超过 8 MiB。");
+        const body = new FormData();
+        body.append("paths", JSON.stringify(paths));
+        for (const file of skillFiles) body.append("files", file);
+        await api("/api/settings/skills/import", { method: "POST", body });
+        await load();
+        setEditor(null);
+        setNotice("Skill 已导入，重启后端后生效。");
+        return;
+      }
       if (
         editor === "" &&
         (skillMode ? items.some((item) => item.id === id) : id in servers)
@@ -124,10 +150,18 @@ export default function CapabilitySettings({
         throw new Error("该 ID 已存在，请编辑已有配置。");
       const body = skillMode
         ? { name, description, content, enabled }
-        : {
-            ...server,
-            args: args ? args.split("\n") : [],
-            env: JSON.parse(env),
+        : server.transport === "http"
+          ? {
+              ...emptyServer, transport: "http", enabled: server.enabled,
+              url: server.url?.trim(), timeout_seconds: server.timeout_seconds,
+              headers: stringMap(JSON.parse(headers), "请求头"),
+            }
+          : {
+            ...emptyServer, transport: server.transport, enabled: server.enabled,
+            command: server.command.trim(), cwd: server.cwd.trim() || ".",
+            timeout_seconds: server.timeout_seconds,
+            args: args === server.args.join("\n") ? server.args : args ? args.split("\n") : [],
+            env: stringMap(JSON.parse(env), "环境变量"),
             env_from: envFrom
               .split("\n")
               .map((v) => v.trim())
@@ -144,7 +178,7 @@ export default function CapabilitySettings({
     } catch (e) {
       setFormError(
         e instanceof SyntaxError
-          ? "环境变量需填写有效的 JSON 对象。"
+          ? "环境变量和请求头需填写有效的 JSON 对象。"
           : e instanceof Error
             ? e.message
             : "保存失败。",
@@ -158,7 +192,7 @@ export default function CapabilitySettings({
     : Object.entries(servers).map(([id, value]) => ({
         id,
         name: id,
-        description: value.command,
+        description: value.transport === "http" ? value.url : value.command,
         enabled: value.enabled,
       }));
   return (
@@ -168,8 +202,8 @@ export default function CapabilitySettings({
         <h2 id="capability-heading">{title}</h2>
         <p>
           {skillMode
-            ? "管理助手可按需读取的任务方法。"
-            : "连接本地 stdio 服务，扩展助手可调用的工具。"}
+            ? "导入 Agent Skills 文件或目录，供助手按需使用。"
+            : "连接本地 stdio 或 Streamable HTTP 服务，扩展助手可调用的工具。"}
         </p>
       </div>
       {error && (
@@ -217,8 +251,8 @@ export default function CapabilitySettings({
           <h3>{skillMode ? "还没有 Skill" : "还没有 MCP 服务"}</h3>
           <p>
             {skillMode
-              ? "添加方法说明，让助手处理任务时按需读取。"
-              : "添加服务的启动命令与参数，保存后重启加载工具。"}
+              ? "选择已有的 SKILL.md 或完整 Skill 目录。"
+              : "导入服务提供的 JSON 配置，或填写命令和连接地址。"}
           </p>
         </div>
       ) : (
@@ -322,8 +356,8 @@ export default function CapabilitySettings({
       )}
       <p className="settings-footnote">
         {skillMode
-          ? "Skill 保存为本地 SKILL.md；关闭后保留内容。CLI 与 Web 共用，重启各自进程生效。"
-          : "仅支持 stdio。每次调用使用独立会话。配置写入本地 mcp.json，CLI 与 Web 共用，重启各自进程生效。"}
+          ? "Skill 保存在本地，重启后加载。CLI 与 Web 共用，Desktop 使用自己的配置目录。"
+          : "配置写入本地 mcp.json，重启后加载。CLI 与 Web 共用，Desktop 使用自己的配置目录。"}
       </p>
       {editor !== null && (
         <Modal
@@ -336,138 +370,146 @@ export default function CapabilitySettings({
             className="memory-editor capability-editor"
             onSubmit={(e) => {
               e.preventDefault();
+              if (!skillMode && editor === "" && addMode === "import") {
+                if (configText.trim()) readConfig();
+                return;
+              }
               void save();
             }}
           >
-            <label>
-              ID
-              <input
-                data-autofocus
-                required
-                value={id}
-                disabled={working || Boolean(editor)}
-                maxLength={skillMode ? 64 : 24}
-                pattern={skillMode ? "[a-z0-9][a-z0-9_-]*" : "[a-z][a-z0-9_]*"}
-                onChange={(e) => setId(e.target.value)}
+            {editor === "" && (
+              <Segmented<"import" | "manual">
+                aria-label="添加方式"
+                block value={addMode} onChange={value => { setAddMode(value); setFormError(""); }}
+                options={[
+                  { label: skillMode ? "导入 Skill" : "导入 JSON", value: "import" },
+                  { label: skillMode ? "手动编写" : "手动配置", value: "manual" },
+                ]}
               />
-            </label>
-            {skillMode ? (
-              <>
-                <label>
-                  名称
-                  <input
-                    required
-                    value={name}
-                    maxLength={80}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-                <label>
-                  适用说明
-                  <input
-                    required
-                    value={description}
-                    maxLength={300}
-                    onChange={(e) => setDescription(e.target.value)}
-                  />
-                </label>
-                <label htmlFor="skill-content">方法内容</label>
-                <textarea
-                  id="skill-content"
-                  required
-                  rows={9}
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  placeholder="使用 Markdown 描述步骤与完成检查"
-                />
-                <label className="capability-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={enabled}
-                    onChange={(e) => setEnabled(e.target.checked)}
-                  />
-                  启用 Skill
-                </label>
-              </>
+            )}
+            {editor === "" && addMode === "import" ? (
+              skillMode ? (
+                <>
+                  <p>名称和适用说明会从 SKILL.md 读取。包含 scripts、references 或 assets 时，请选择整个目录。</p>
+                  <label>
+                    选择 SKILL.md
+                    <input type="file" accept=".md" onChange={e => {
+                      setSkillFiles(Array.from(e.currentTarget.files ?? []));
+                      e.currentTarget.value = "";
+                    }} />
+                  </label>
+                  <label>
+                    选择 Skill 文件夹
+                    <input type="file" {...{ webkitdirectory: "" }} onChange={e => {
+                      setSkillFiles(Array.from(e.currentTarget.files ?? []));
+                      e.currentTarget.value = "";
+                    }} />
+                  </label>
+                  {skillFiles.length > 0 && (
+                    <p role="status">{skillFiles[0].webkitRelativePath.split("/")[0] || skillFiles[0].name} · {skillFiles.length} 个文件</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p>粘贴服务提供的配置，或选择 JSON 文件。支持 mcpServers、servers 和单个服务配置。</p>
+                  <label>
+                    选择 JSON 文件
+                    <input type="file" accept=".json,application/json" onChange={async e => {
+                      const file = e.currentTarget.files?.[0];
+                      e.currentTarget.value = "";
+                      if (!file) return;
+                      try {
+                        if (file.size > 65536) throw new Error("JSON 文件不能超过 64 KiB。");
+                        setConfigText(await file.text());
+                        setConfigEntries([]);
+                        setFormError("");
+                      } catch (failure) {
+                        setFormError((failure as Error).message);
+                      }
+                    }} />
+                  </label>
+                  <label>
+                    MCP 配置 JSON
+                    <Input.TextArea aria-label="MCP 配置 JSON" rows={5} value={configText} spellCheck={false} maxLength={65536}
+                      onChange={e => { setConfigText(e.target.value); setConfigEntries([]); }} />
+                  </label>
+                  {configEntries.length > 1 && (
+                    <label>
+                      选择要添加的服务
+                      <Select aria-label="选择要添加的服务" placeholder="选择一项" virtual={false}
+                        getPopupContainer={element => element.closest("dialog") ?? element.parentElement!}
+                        options={configEntries.map(({ name }, index) => ({ label: name, value: index }))}
+                        onChange={index => applyConfig(configEntries[index])} />
+                    </label>
+                  )}
+                </>
+              )
             ) : (
               <>
                 <label>
-                  启动命令
-                  <input
-                    required
-                    value={server.command}
-                    onChange={(e) =>
-                      setServer({ ...server, command: e.target.value })
-                    }
-                    placeholder="例如 ${PYTHON} 或 npx"
-                  />
+                  ID
+                  <Input required value={id} disabled={working || Boolean(editor)}
+                    maxLength={skillMode ? 64 : 24}
+                    pattern={skillMode ? "[a-z0-9][a-z0-9_\\-]*" : "[a-z][a-z0-9_]*"}
+                    onChange={e => setId(e.target.value)} />
                 </label>
-                <label htmlFor="mcp-args">参数（每行一项）</label>
-                <textarea
-                  id="mcp-args"
-                  rows={3}
-                  value={args}
-                  onChange={(e) => setArgs(e.target.value)}
-                  placeholder="examples/mcp_documents_server.py"
-                />
-                <label>
-                  工作目录
-                  <input
-                    required
-                    value={server.cwd}
-                    onChange={(e) =>
-                      setServer({ ...server, cwd: e.target.value })
-                    }
-                  />
-                </label>
-                <label>
-                  操作超时（秒）
-                  <input
-                    required
-                    type="number"
-                    min={1}
-                    max={120}
-                    step="any"
-                    value={server.timeout_seconds}
-                    onChange={(e) =>
-                      setServer({
-                        ...server,
-                        timeout_seconds: Number(e.target.value),
-                      })
-                    }
-                  />
-                </label>
-                <details>
-                  <summary>环境变量</summary>
-                  <label htmlFor="mcp-env">固定环境变量（JSON）</label>
-                  <textarea
-                    id="mcp-env"
-                    rows={4}
-                    value={env}
-                    onChange={(e) => setEnv(e.target.value)}
-                    spellCheck={false}
-                  />
-                  <label htmlFor="mcp-env-from">
-                    继承环境变量名称（每行一个）
-                  </label>
-                  <textarea
-                    id="mcp-env-from"
-                    rows={2}
-                    value={envFrom}
-                    onChange={(e) => setEnvFrom(e.target.value)}
-                  />
-                  <p>凭据建议通过继承环境变量提供。</p>
-                </details>
-                <label className="capability-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={server.enabled}
-                    onChange={(e) =>
-                      setServer({ ...server, enabled: e.target.checked })
-                    }
-                  />
-                  启用服务
-                </label>
+                {skillMode ? (
+                  <>
+                    <label>名称<Input required value={name} maxLength={80} onChange={e => setName(e.target.value)} /></label>
+                    <label>适用说明<Input required value={description} maxLength={1024}
+                      onChange={e => setDescription(e.target.value)} /></label>
+                    <label>方法内容<Input.TextArea aria-label="方法内容" required rows={8} value={content}
+                      onChange={e => setContent(e.target.value)} placeholder="使用 Markdown 描述步骤与完成检查" /></label>
+                    <Checkbox checked={enabled} onChange={e => setEnabled(e.target.checked)}>启用 Skill</Checkbox>
+                  </>
+                ) : (
+                  <>
+                    <label>
+                      连接方式
+                      <Select aria-label="连接方式" value={server.transport ?? "stdio"} virtual={false}
+                        getPopupContainer={element => element.closest("dialog") ?? element.parentElement!}
+                        options={[
+                          { label: "本地进程（stdio）", value: "stdio" },
+                          { label: "Streamable HTTP", value: "http" },
+                        ]}
+                        onChange={transport => setServer({ ...server, transport })} />
+                    </label>
+                    {server.transport === "http" ? (
+                      <>
+                        <label>MCP URL<Input required type="url" value={server.url ?? ""}
+                          onChange={e => setServer({ ...server, url: e.target.value })} placeholder="https://example.com/mcp" /></label>
+                        <details>
+                          <summary>HTTP 请求头</summary>
+                          <label>请求头（JSON）<Input.TextArea aria-label="请求头（JSON）" rows={3} value={headers}
+                            onChange={e => setHeaders(e.target.value)} spellCheck={false}
+                            placeholder={'{"Authorization":"Bearer ${MCP_API_KEY}"}'} /></label>
+                          <p>请求头支持引用后端环境变量，例如 <code>{"${MCP_API_KEY}"}</code>。</p>
+                        </details>
+                      </>
+                    ) : (
+                      <>
+                        <label>启动命令<Input required value={server.command}
+                          onChange={e => setServer({ ...server, command: e.target.value })} placeholder={"例如 ${PYTHON} 或 npx"} /></label>
+                        <label>参数（每行一项）<Input.TextArea aria-label="参数（每行一项）" rows={3} value={args}
+                          onChange={e => setArgs(e.target.value)} placeholder="examples/mcp_documents_server.py" /></label>
+                        <details>
+                          <summary>工作目录与环境变量</summary>
+                          <label>工作目录<Input value={server.cwd} placeholder="."
+                            onChange={e => setServer({ ...server, cwd: e.target.value })} /></label>
+                          <label>固定环境变量（JSON）<Input.TextArea aria-label="固定环境变量（JSON）" rows={3} value={env}
+                            onChange={e => setEnv(e.target.value)} spellCheck={false} /></label>
+                          <label>继承环境变量名称（每行一个）<Input.TextArea aria-label="继承环境变量名称（每行一个）" rows={2} value={envFrom}
+                            onChange={e => setEnvFrom(e.target.value)} /></label>
+                        </details>
+                      </>
+                    )}
+                    <label>操作超时（秒）<Input required type="number" min={1} max={120} step="any"
+                      value={server.timeout_seconds}
+                      onChange={e => setServer({ ...server, timeout_seconds: Number(e.target.value) })} /></label>
+                    <Checkbox checked={server.enabled}
+                      onChange={e => setServer({ ...server, enabled: e.target.checked })}>启用服务</Checkbox>
+                  </>
+                )}
               </>
             )}
             {formError && (
@@ -484,9 +526,13 @@ export default function CapabilitySettings({
               >
                 取消
               </button>
-              <button className="primary-button" disabled={working}>
-                {working ? "保存中…" : "保存配置"}
-              </button>
+              {editor === "" && addMode === "import" && !skillMode ? (
+                <button key="read-config" type="button" className="primary-button" disabled={!configText.trim()} onClick={readConfig}>读取配置</button>
+              ) : (
+                <button key="save-config" type="submit" className="primary-button" disabled={working || (editor === "" && addMode === "import" && !skillFiles.length)}>
+                  {working ? "保存中…" : skillMode && editor === "" && addMode === "import" ? "导入 Skill" : "保存配置"}
+                </button>
+              )}
             </div>
           </form>
         </Modal>

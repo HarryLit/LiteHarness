@@ -73,6 +73,12 @@ Web 和 Desktop 输入框下方可切换工具权限，任务执行中的后续�
 
 CLI、Web 和 Desktop 默认每轮最多执行 200 个 Agent 步骤。CLI 可通过 `--max-steps` 覆盖默认值。
 
+## Skills 与 MCP
+
+- 在设置的 **Skills** 中可导入 `SKILL.md` 或完整的 Skill 文件夹。导入会读取文件中的 `name` 和 `description`，并保留一同上传的脚本和资源。助手可通过 `read_skill` 读取随附的文本资源。也可以选择手动编写。
+- 在设置的 **MCP** 中可粘贴或读取服务提供的 JSON，支持 `mcpServers`、`servers` 和单服务配置。也可以手动配置本地 stdio 的启动命令、参数、工作目录和环境变量，或 Streamable HTTP 的 URL 和请求头。HTTP 请求头可用 `${MCP_API_KEY}` 引用后端环境变量。配置保存后重启后端生效。
+- Web 中导入 Skill 和管理 MCP 需要本机访问，或通过 HTTPS 登录远程操作员。Desktop 可直接在应用设置中操作。
+
 ## 构建部署包
 
 在 Windows 仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_release.ps1`。输出在 `dist/release`，包括核心 wheel、API wheel、Web 静态归档和依赖锁文件。
