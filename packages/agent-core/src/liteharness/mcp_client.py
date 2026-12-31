@@ -1,19 +1,23 @@
-"""Bounded stdio MCP sessions adapted to synchronous LangChain tools."""
+"""Bounded MCP sessions adapted to synchronous LangChain tools."""
 
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
 import re
-import sys
 import threading
 from contextvars import Context
 from pathlib import Path
 from collections.abc import Callable
+from typing import Literal
+from urllib.parse import urlsplit
 
 import anyio
 from jsonschema import Draft202012Validator
 from langchain_core.tools import StructuredTool, ToolException
 from mcp import Client, StdioServerParameters, stdio_client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
 from pydantic import BaseModel, ConfigDict, Field
 from liteharness.python_executable import child_python
 
@@ -27,6 +31,34 @@ class ServerConfig(BaseModel):
     timeout_seconds: int | float = Field(default=15, ge=1, le=120)
     env: dict[str, str] = Field(default_factory=dict)
     env_from: list[str] = Field(default_factory=list)
+    transport: Literal["stdio", "http"] | None = None
+    url: str | None = None
+    headers: dict[str, str] | None = None
+
+    def validate_connection(self):
+        if self.transport == "http":
+            try:
+                url = urlsplit(self.url or "")
+                if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+                        or url.fragment or any(char.isspace() for char in self.url or "")):
+                    raise ValueError()
+                _ = url.port
+            except ValueError:
+                raise ValueError("请填写有效的 HTTP 或 HTTPS MCP URL，凭据请通过请求头配置。") from None
+            if any(not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
+                   or "\n" in value or "\r" in value for key, value in (self.headers or {}).items()):
+                raise ValueError("HTTP 请求头名称或值无效。")
+        elif not self.command.strip() or len(self.args) > 100:
+            raise ValueError("请填写启动命令，参数最多 100 项。")
+
+
+def expand_environment(value: str) -> str:
+    def replace(match):
+        key = match[1]
+        if key not in os.environ:
+            raise ToolException("MCP 所需环境变量未设置。")
+        return os.environ[key]
+    return re.sub(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}", replace, value)
 
 
 def tool_name(server: str, name: str) -> str:
@@ -63,8 +95,7 @@ class MCPRegistry:
                 config = ServerConfig.model_validate(raw)
                 if not config.enabled:
                     continue
-                if not config.command.strip() or len(config.args) > 100:
-                    raise ValueError()
+                config.validate_connection()
                 self.configs[name] = config
                 definitions = self._run(name, self._discover)
                 for definition in definitions:
@@ -94,17 +125,34 @@ class MCPRegistry:
             seen.add(cursor)
         raise ValueError("MCP 工具分页超出上限。")
 
-    def _run(self, name: str, operation, should_stop: Callable[[], bool] = lambda: False):
-        config = self.configs[name]
-        environment = dict(config.env)
+    @asynccontextmanager
+    async def _connect(self, config: ServerConfig):
+        if config.transport == "http":
+            headers = {key: expand_environment(value) for key, value in (config.headers or {}).items()}
+            async with create_mcp_http_client(headers=headers) as http_client:
+                async with Client(streamable_http_client(config.url, http_client=http_client)) as client:
+                    yield client
+            return
+
+        expand = expand_environment if config.transport == "stdio" else lambda value: value
+        environment = {key: expand(value) for key, value in config.env.items()}
         for key in config.env_from:
             if key not in os.environ:
                 raise ToolException("MCP 所需环境变量未设置。")
             environment[key] = os.environ[key]
         parameters = StdioServerParameters(
-            command=child_python() if config.command == "${PYTHON}" else config.command,
-            args=config.args, cwd=(self.path.parent / config.cwd).resolve(), env=environment,
+            command=child_python() if config.command == "${PYTHON}" else expand(config.command),
+            args=[expand(arg) for arg in config.args],
+            cwd=(self.path.parent / expand(config.cwd)).resolve(), env=environment,
         )
+        log = self.path.parent / "data" / "mcp.stderr.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as errlog:
+            async with Client(stdio_client(parameters, errlog=errlog)) as client:
+                yield client
+
+    def _run(self, name: str, operation, should_stop: Callable[[], bool] = lambda: False):
+        config = self.configs[name]
         if should_stop():
             raise ToolException("MCP 调用已停止。")
 
@@ -118,15 +166,12 @@ class MCPRegistry:
                         scope.cancel()
                         return
                     await anyio.sleep(.05)
-            log = self.path.parent / "data" / "mcp.stderr.log"
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with log.open("a", encoding="utf-8") as errlog:
-                with anyio.fail_after(config.timeout_seconds):
-                    async with anyio.create_task_group() as group:
-                        group.start_soon(watch, group.cancel_scope)
-                        async with Client(stdio_client(parameters, errlog=errlog)) as client:
-                            result = await operation(client)
-                        group.cancel_scope.cancel()
+            with anyio.fail_after(config.timeout_seconds):
+                async with anyio.create_task_group() as group:
+                    group.start_soon(watch, group.cancel_scope)
+                    async with self._connect(config) as client:
+                        result = await operation(client)
+                    group.cancel_scope.cancel()
             if stopped:
                 raise ToolException("MCP 调用已停止。")
             return result
