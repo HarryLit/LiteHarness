@@ -41,7 +41,12 @@ export default function Modal({
       ref={dialog}
       className={`modal ${image ? "image-modal" : ""} ${className}`}
       aria-label={title}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onCancel={(event) => {
+        // File inputs emit a bubbling cancel event when their picker is dismissed.
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onClose();
+      }}
       onClick={(event) => {
         if (event.target === dialog.current) {
           const bounds = dialog.current.getBoundingClientRect();

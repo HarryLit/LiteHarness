@@ -2436,8 +2436,10 @@ summary::-webkit-details-marker {
 .capability-status li { margin-top: 5px; }
 .capability-editor label { display: grid; gap: 7px; }
 .capability-editor textarea { font-family: inherit; }
-.capability-editor .capability-checkbox { display: flex; align-items: center; }
-.capability-editor .capability-checkbox input { width: auto; }
+.capability-editor label.ant-checkbox-wrapper { display: inline-flex; align-items: center; }
+.capability-editor .ant-select { margin-top: 0; }
+.capability-editor input[type="file"] { min-width: 0; max-width: 100%; font: inherit; }
+.capability-editor input::file-selector-button { font: inherit; color: inherit; background: #f4f5f7; border: 1px solid #d9d9d9; border-radius: 8px; padding: 6px 10px; margin-inline-end: 8px; cursor: pointer; }
 .capability-editor details { padding: 10px 0; }
 .capability-editor details[open] summary { margin-bottom: 12px; }
 .capability-editor details label + label { margin-top: 12px; }
